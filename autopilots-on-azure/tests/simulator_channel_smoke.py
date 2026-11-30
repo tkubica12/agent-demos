@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import importlib.util
 import io
 import ipaddress
@@ -290,15 +291,66 @@ async def main():
         document = io.BytesIO()
         with zipfile.ZipFile(document, "w") as archive:
             archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Smoke DOCX text</w:t></w:r></w:p></w:body></w:document>')
-        for name, data, mime, text in (
-            ("smoke.txt", b"Smoke TXT text", "text/plain", "Smoke TXT text"),
-            ("smoke.docx", document.getvalue(), DOCX_CONTENT_TYPE, "Smoke DOCX text"),
+        for name, data, mime in (
+            ("smoke.txt", b"Smoke TXT text", "text/plain"),
+            ("smoke.docx", document.getvalue(), DOCX_CONTENT_TYPE),
         ):
             file = await call("POST", f"/api/conversations/{pconv}/files", status=201, files={"file": (name, data, mime)})
             await call("POST", f"/api/conversations/{pconv}/messages", status=201, json={"text": "read the file", "attachmentIds": [file["id"]]})
-            assert text in invocations[-1]["message"]
+            assert f"Attachment 1: {name}" in invocations[-1]["message"]
+            assert [(item.name, item.size) for item in invocations[-1]["input_files"]] == [(name, len(data))]
             assert invocations[-1]["metadata"]["attachmentsPrivate"] is True
         print("PASS Adaptive Cards and capability DOCX/TXT input")
+        pixel = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        )
+        image = await call("POST", f"/api/conversations/{pconv}/files", status=201,
+                           files={"file": ("pixel.png", pixel, "image/png")})
+        await call("POST", f"/api/conversations/{pconv}/messages", status=201,
+                   json={"text": "what is in this image", "attachmentIds": [image["id"]]})
+        assert [(item.name, item.content_type, item.size) for item in invocations[-1]["input_images"]] == [
+            ("pixel.png", "image/png", len(pixel)),
+        ]
+        root = next(message for message in await call("GET", f"/api/conversations/{gconv}/messages")
+                    if "hello group" in message["text"])
+        await call("POST", f"/api/conversations/{gconv}/messages", status=201, headers=member_headers, json={
+            "text": "<at>Agent</at> thread follow-up", "replyToId": root["id"],
+            "mentions": [{"userId": agent["userId"], "displayName": "Agent"}],
+        })
+        assert invocations[-1]["session_key"].endswith(f":{gconv}:thread:{root['id']}")
+        assert "hello group" in invocations[-1]["message"]
+        assert any(message["threadId"] == root["id"] and message["text"] == "Stub Hermes reply"
+                   for message in await call("GET", f"/api/conversations/{gconv}/messages"))
+        print("PASS image vision input and group-chat thread session, seed and in-thread reply")
+        if not demo:
+            from autopilots_identity import simulator_chat_mcp
+
+            os.environ.update({"SIMULATOR_SERVICE_URL": sim_url, "SIMULATOR_CHANNEL_CLIENT_ID": CHANNEL})
+
+            async def agent_token():
+                return issuer.mint(overrides={"aud": CHANNEL, "azp": AGENT, "idtyp": "app", "ver": "2.0", "scp": None})
+
+            simulator_chat_mcp.connector_token = agent_token
+            people = (await simulator_chat_mcp.find_people(member["displayName"]))["people"]
+            assert member["id"] in [person["id"] for person in people]
+            assert agent["userId"] not in [person["id"] for person in people]
+            sent = await simulator_chat_mcp.send_message("Proactive MCP hello", person_id=member["id"])
+            outreach = sent["conversationId"]
+            assert outreach not in {pconv, gconv}
+            assert outreach in {chat["conversationId"] for chat in (await simulator_chat_mcp.list_chats())["chats"]}
+            threaded = await simulator_chat_mcp.send_message("Proactive thread note", conversation_id=gconv,
+                                                             reply_chain_id=root["id"])
+            thread = await simulator_chat_mcp.read_messages(gconv, reply_chain_id=root["id"])
+            assert thread["messages"][0]["id"] == root["id"]
+            assert thread["messages"][-1]["id"] == threaded["activityId"]
+            await call("POST", f"/api/conversations/{outreach}/messages", status=201, headers=member_headers,
+                       json={"text": "Answer to your proactive message"})
+            assert invocations[-1]["conversation_id"] == outreach
+            assert "Proactive MCP hello" in invocations[-1]["message"]
+            assert any(message["text"] == "Stub Hermes reply"
+                       for message in await call("GET", f"/api/conversations/{outreach}/messages",
+                                                 headers=member_headers))
+            print("PASS simulator-chat MCP directory, proactive 1:1 and thread posts, reply hydration")
         await call("POST", f"/api/conversations/{pconv}/messages", status=201, json={"text": "widget please"})
         messages = await call("GET", f"/api/conversations/{pconv}/messages")
         widget_message = next(message for message in messages if message["textFormat"] == "extendedmarkdown")

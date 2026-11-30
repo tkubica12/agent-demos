@@ -825,7 +825,8 @@ def verify_readiness(config: dict, root: Path) -> None:
     binding = load(chat_host_root(config, root) / "hosting.json")
     with AzureCliCredential(subscription=config["subscription_id"], process_timeout=150) as credential:
         with group_client(binding, credential) as group:
-            require_service_health(group.get_sandbox_client(binding["sandbox_id"]), 8000, health_path="/api/health")
+            require_service_health(group.get_sandbox_client(binding["sandbox_id"]), 8000, binding.get("release", ""),
+                                   health_path="/api/health")
             evidence["services"]["simulator"] = require_always_running(group, binding["sandbox_id"])
         for agent in config["agents"]:
             worker = load(root / agent["name"] / "outputs.json")

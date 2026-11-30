@@ -45,6 +45,17 @@ for activity in exported:
 assert {"personal", "groupChat", "channel"} <= set(conversations)
 assert {"message", "messageUpdate", "messageDelete", "messageReaction"} <= set(types)
 assert any(activity["type"] == "message" and activity.get("replyToId") for activity in exported)
+group_thread_replies = [
+    activity
+    for activity in exported
+    if activity["type"] == "message"
+    and activity["conversation"]["conversationType"] == "groupChat"
+    and ";messageid=" in activity["conversation"]["id"]
+]
+assert group_thread_replies, "Group chat thread replies must use the {chatId};messageid={rootId} conversation id"
+for activity in group_thread_replies:
+    root_id = activity["conversation"]["id"].split(";messageid=")[1]
+    assert activity["replyToId"] == root_id and root_id in message_ids
 mentions = [
     (activity, entity)
     for activity in exported
@@ -65,6 +76,7 @@ result = {
     "types": dict(types),
     "conversationTypes": dict(conversations),
     "mentionRevisions": len(mentions),
+    "groupThreadReplyRevisions": len(group_thread_replies),
     "sdk": f"microsoft-agents-activity=={sdk_version} (uv.lock, uv run --locked)",
 }
 (evidence / "activity-validation.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

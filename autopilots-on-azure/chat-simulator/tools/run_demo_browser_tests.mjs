@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,16 +20,33 @@ if (new Set(ports).size !== 2 || ports.some((port) =>
 }
 const [url, expiredUrl] = ports.map((port) => `http://127.0.0.1:${port}`);
 const accessCode = randomBytes(32).toString("base64url");
+const agentKey = randomBytes(32).toString("base64url");
 const children = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const deliveries = [];
+const agentSink = createHttpServer((request, response) => {
+  request.resume();
+  request.on("end", () => {
+    deliveries.push({ path: request.url, keyed: request.headers["x-demo-channel-key"] === agentKey });
+    response.writeHead(202).end();
+  });
+});
+await new Promise((resolve, reject) => {
+  agentSink.once("error", reject);
+  agentSink.listen(0, "127.0.0.1", resolve);
+});
+const agents = [{
+  name: "copy-agent", displayName: "Copy Agent", clientId: randomUUID(), demoKey: agentKey,
+  messagingEndpoint: `http://127.0.0.1:${agentSink.address().port}/api/messages`,
+}];
 const env = {
   ...process.env, ENV: "development", TSIM_AUTH_MODE: "demo",
   TSIM_DEMO_ACCESS_CODE: accessCode, TSIM_DEMO_ACKNOWLEDGE: "",
   TSIM_TEST_IDP: "0", TSIM_TENANT_ID: "", TSIM_CLIENT_ID: "", TSIM_SCOPE: "",
   TSIM_CHANNEL_CLIENT_ID: "", TSIM_CHANNEL_CLIENT_SECRET: "", TSIM_CHANNEL_MANAGED_IDENTITY_CLIENT_ID: "",
-  TSIM_AGENTS_JSON: "", TSIM_AGENTS_FILE: "",
+  TSIM_AGENTS_JSON: JSON.stringify(agents), TSIM_AGENTS_FILE: "",
   TSIM_DEMO_E2E_URL: url, TSIM_DEMO_E2E_EXPIRED_URL: expiredUrl,
-  TSIM_DEMO_E2E_ACCESS_CODE: accessCode, TSIM_DEMO_E2E_EVIDENCE: evidence,
+  TSIM_DEMO_E2E_ACCESS_CODE: accessCode, TSIM_DEMO_E2E_AGENT_KEY: agentKey, TSIM_DEMO_E2E_EVIDENCE: evidence,
 };
 
 function start(command, args, childEnv) {
@@ -36,7 +54,8 @@ function start(command, args, childEnv) {
     stdio: ["ignore", "pipe", "pipe"] });
   children.push(child);
   for (const stream of [child.stdout, child.stderr]) {
-    stream.on("data", (chunk) => process.stdout.write(chunk.toString().replaceAll(accessCode, "[REDACTED_CODE]")));
+    stream.on("data", (chunk) => process.stdout.write(chunk.toString()
+      .replaceAll(accessCode, "[REDACTED_CODE]").replaceAll(agentKey, "[REDACTED_AGENT_KEY]")));
   }
   return child;
 }
@@ -115,6 +134,9 @@ try {
   console.error(error.message);
 } finally {
   await Promise.all(children.map(stop));
+  await new Promise((resolve) => agentSink.close(resolve));
+  summary.agentDeliveries = deliveries.length;
+  summary.agentDeliveriesKeyed = deliveries.every((delivery) => delivery.keyed);
   summary.exitCode = exitCode;
   summary.finishedAt = new Date().toISOString();
   await writeFile(path.join(evidence, "runner-summary.json"), JSON.stringify(summary, null, 2));

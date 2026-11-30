@@ -333,7 +333,7 @@ def deploy_runtime(settings: dict[str, str], gateway_url: str, credential: Any, 
     if settings.get("USE_AGENTIC_AUTH", "true") == "false":
         environment = {
             key: value for key, value in config.environment.items()
-            if not key.startswith(("AGENT365_", "WORKIQ_", "POWERBI_"))
+            if not key.startswith(("AGENT365_", "WORKIQ_", "POWERBI_", "SIMULATOR_"))
         }
         environment.update({key: settings[key] for key in (
             "WORKER_OWNER_ID", "USE_AGENTIC_AUTH",
@@ -463,7 +463,7 @@ def mcp_service(role: str, config: dict, infrastructure: dict) -> SandboxService
 
 RESERVED_SERVICE_NAMES = frozenset({
     "runtime", "gateway", "private-mcp", "public-mcp", "generated-apps",
-    "private-incidents", "public-shipments", "m365-collaboration",
+    "private-incidents", "public-shipments", "m365-collaboration", "simulator-chat",
 })
 
 

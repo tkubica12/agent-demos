@@ -3,17 +3,20 @@ import {
   Avatar, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
 } from "@fluentui/react-components";
 import {
-  ArrowForward20Regular, Bookmark20Regular, ChevronRight20Regular, ClockAlarm20Regular, Copy20Regular,
+  ArrowForward20Regular, Bookmark20Regular, Checkmark20Regular, ChevronRight20Regular, ClockAlarm20Regular, Copy20Regular,
   Delete20Regular, Edit20Regular, EmojiAdd20Regular, Link20Regular, Mail20Regular,
   MoreHorizontal20Regular, Pin20Regular, EyeOff20Regular, Shield20Regular, Lightbulb20Regular,
   TextQuote20Regular, Translate20Regular, Bot16Regular,
 } from "@fluentui/react-icons";
 import { Emoji, EmojiPicker, quickReactions } from "./emoji";
 import { FileCard, MessageBody } from "./MessageBody";
-import type { Api, CardActionResponse, FileItem, Message, SuggestedAction, TypingEvent, User } from "./api";
+import { threadRootOf, type Api, type CardActionResponse, type FileItem, type Message, type SuggestedAction,
+  type TypingEvent, type User } from "./api";
 import { AdaptiveCardView, type CardAction } from "./AdaptiveCardView";
 import { isRepresentedFileAttachment, safeCardUrl } from "./card-policy";
 import { groupsWithPrevious, shouldShowAvatar } from "./message-grouping";
+import { copyResponse, responseHtml, responseText } from "./clipboard";
+import { widgetParts } from "./widget-policy";
 import "./agents.css";
 
 type Props = {
@@ -27,12 +30,14 @@ type Props = {
 const timestamp = (value: string) => new Date(value).toLocaleString("en-US", {
   month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
 });
+const threaded = (props: Props) => !!(props.channel || props.groupChat);
+const threadOf = (message: Message, props: Props) => threadRootOf(message, !!props.channel);
 
 export function MessageList(props: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const previousRoot = useRef<string | undefined>(undefined);
-  const visible = props.channel && !props.thread ? props.messages.filter((message) => !message.replyToId)
-    : props.thread ? props.messages.filter((message) => message.replyToId === props.root?.id)
+  const visible = props.thread ? props.messages.filter((message) => threadOf(message, props) === props.root?.id)
+    : threaded(props) ? props.messages.filter((message) => !threadOf(message, props))
       : props.messages;
   const typing = (props.typing ?? []).filter((event) => props.thread
     ? event.replyToId === props.root?.id : !event.replyToId);
@@ -75,8 +80,15 @@ function MessageRow(props: Props & { message: Message; grouped: boolean; rootPre
   const [draft, setDraft] = useState(message.text);
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
-  const replies = props.messages.filter((item) => item.replyToId === message.id);
-  const replyAuthors = [...new Map(replies.map((reply) => [reply.author.id, reply.author])).values()].slice(0, 3);
+  const [copied, setCopied] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
+  const copiedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+  const copyableResponse = message.author.isAgent && !message.deleted
+    ? responseText(widgetParts(message.text, message.textFormat, true)) : "";
+  const replies = threaded(props) && !props.thread
+    ? props.messages.filter((item) => threadOf(item, props) === message.id) : [];
+  const replyAuthors = [...new Map(replies.map((reply) => [reply.author.id, reply.author])).values()];
 
   async function react(emoji: string) {
     const mine = message.reactions.find((reaction) => reaction.emoji === emoji)?.userIds.includes(me.id);
@@ -104,6 +116,14 @@ function MessageRow(props: Props & { message: Message; grouped: boolean; rootPre
   }
   function download(file: FileItem) { void api.download(file).catch(onError); }
   function copy(text: string) { void navigator.clipboard.writeText(text).catch(onError); }
+  async function copyAgentResponse() {
+    try {
+      await copyResponse(copyableResponse, body.current ? responseHtml(body.current) : "");
+      setCopied(true);
+      window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch (error) { onError(error); }
+  }
   async function respondToCard(action: CardAction) {
     const response = await api.request<CardActionResponse>(`/messages/${encodeURIComponent(message.id)}/actions`,
       "POST", action);
@@ -139,7 +159,7 @@ function MessageRow(props: Props & { message: Message; grouped: boolean; rootPre
           <EmojiPicker reaction trigger={<button aria-label="More reactions"><EmojiAdd20Regular /></button>}
             onPick={(emoji) => void react(emoji)} />
           <span className="toolbar-divider" />
-          <button aria-label="Reply in thread" disabled={!props.channel} onClick={() => props.onThread(message)}><TextQuote20Regular /></button>
+          <button aria-label="Reply in thread" disabled={!threaded(props)} onClick={() => props.onThread(message)}><TextQuote20Regular /></button>
           <Menu positioning={{ position: "above", align: "start" }}>
             <MenuTrigger disableButtonEnhancement><button aria-label="Message more options"><MoreHorizontal20Regular /></button></MenuTrigger>
             <MenuPopover className="message-menu" data-testid="message-menu"><MenuList>
@@ -168,9 +188,11 @@ function MessageRow(props: Props & { message: Message; grouped: boolean; rootPre
             <textarea aria-label="Edit message" value={draft} onChange={(event) => setDraft(event.target.value)} />
             <div><button onClick={() => setEditing(false)}>Cancel edit</button>
               <button onClick={() => void save()} disabled={saving}>Save edit</button></div>
-          </div> : <MessageBody message={message} api={api} dark={!!props.dark} />}
+          </div> : <div className="message-text" ref={body}>
+            <MessageBody message={message} api={api} dark={!!props.dark} />
+          </div>}
           {!message.deleted && message.attachments.map((file) => <FileCard key={file.id} file={file} onDownload={download}
-            onCopyLink={() => copy(messageLink)} />)}
+            onCopyLink={() => copy(messageLink)} loadPreview={(item) => api.fileBlob(item)} />)}
           {!message.deleted && message.activityAttachments?.map((attachment, index) =>
             attachment.contentType === "application/vnd.microsoft.card.adaptive" && attachment.content
               ? <AdaptiveCardView key={index} content={attachment.content} dark={!!props.dark}
@@ -178,6 +200,13 @@ function MessageRow(props: Props & { message: Message; grouped: boolean; rootPre
               : isRepresentedFileAttachment(attachment, message.attachments) ? null
               : <p className="card-fallback" role="status" key={index}>
                 {attachment.name ?? "This attachment type is not supported."}</p>)}
+          {copyableResponse && !editing && <div className="response-actions">
+            <button className="copy-response" aria-label={copied ? "Response copied" : "Copy response"}
+              title={copied ? "Copied" : "Copy"} onClick={() => void copyAgentResponse()}>
+              {copied ? <Checkmark20Regular /> : <Copy20Regular />}
+            </button>
+            {copied && <span role="status">Copied</span>}
+          </div>}
         </div>
         {!message.deleted && message.reactions.length > 0 && <div className="reaction-pills" data-testid="reaction-pills">
           {message.reactions.map((reaction) => <button key={reaction.emoji}
@@ -189,14 +218,13 @@ function MessageRow(props: Props & { message: Message; grouped: boolean; rootPre
           <EmojiPicker reaction trigger={<button aria-label="Add reaction"><EmojiAdd20Regular /></button>}
             onPick={(emoji) => void react(emoji)} />
         </div>}
-        {props.channel && !props.thread && replies.length > 0 && <button className="reply-summary"
+        {replies.length > 0 && <button className="reply-summary"
           onClick={() => props.onThread(message)} aria-label={`Open ${replies.length} replies`}>
-          <span className="reply-avatars">{replyAuthors.map((user) =>
+          <span className="reply-avatars">{replyAuthors.slice(0, 3).map((user) =>
             <Avatar key={user.id} name={user.displayName} size={24} color="colorful" />)}</span>
           <strong>{replies.length} {replies.length === 1 ? "reply" : "replies"}</strong>
-          <span>Last reply {new Date(replies[replies.length - 1].createdAt).toLocaleDateString("en-US", {
-            month: "numeric", day: "numeric",
-          })}</span>
+          <span className="reply-participants">from {replyAuthors.map((user) => user.displayName).join(", ")}</span>
+          <span>Last reply {timestamp(replies[replies.length - 1].createdAt)}</span>
         </button>}
       </div>
     </div>

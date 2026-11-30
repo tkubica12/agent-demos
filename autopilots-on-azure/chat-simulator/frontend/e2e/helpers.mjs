@@ -104,7 +104,7 @@ export async function teamMenu(page, team, action) {
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 export async function createChat(page, people, name) {
-  await page.getByRole("button", { name: "New message", exact: true }).click();
+  await page.getByLabel("New message", { exact: true }).click();
   for (const person of people) {
     await page.getByRole("textbox", { name: "To: participants" }).fill(person.displayName);
     await page.getByRole("option").filter({ hasText: person.displayName }).click();

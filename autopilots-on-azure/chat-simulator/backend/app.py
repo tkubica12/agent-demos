@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import copy
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 
@@ -69,7 +70,7 @@ class SecurityHeaders:
 def create_app(settings: Settings | None = None):
     settings = settings or Settings.from_env()
     declared_agents = registrations(settings)
-    storage = LocalFileStorage(settings.storage_path)
+    storage = LocalFileStorage(settings.files_root, legacy_root=settings.storage_path)
     engine, sessions = db.database(settings.database_url)
     seed_agents(sessions, declared_agents, settings)
     channel_verifier = TokenVerifier(settings)
@@ -142,15 +143,20 @@ def create_app(settings: Settings | None = None):
         if user.source == "agent":
             require_agent(session, user.subject, enabled=True)
 
+    @app.exception_handler(d.TeamsError)
+    async def teams_error(_, error: d.TeamsError):
+        return JSONResponse({"error": {"code": error.code, "message": error.detail}}, status_code=error.status_code)
+
     @app.get("/api/health")
     async def health():
-        return {"status": "ok"}
+        return {"status": "ok", "release": os.environ.get("TSIM_RELEASE", "")}
 
     @app.get("/api/config")
     async def config():
         value = {"authMode": settings.auth_mode,
                  "tenantId": settings.tenant_id, "clientId": settings.client_id, "scope": settings.scope,
                  "redirectUri": settings.redirect_uri, "channelId": settings.channel_id,
+                 "maxFileBytes": settings.max_file_bytes,
                  "agentChannel": {"clientId": settings.channel_client_id, "serviceUrl": settings.service_url,
                                   "tenantId": settings.tenant_id}}
         if settings.test_idp:
@@ -402,16 +408,15 @@ def create_app(settings: Settings | None = None):
             parent = d.require_message(session, body.replyToId, user.id)
             if parent.conversation_id != conversationId:
                 raise HTTPException(422, "Reply must belong to this conversation")
-            root_id = parent.reply_to_id or parent.id
+            if conversation.kind == "personal":
+                raise HTTPException(422, "Reply chains is not allowed in this thread type.")
+            root_id = d.thread_root(parent) or parent.id
         files = d.attachable_files(session, body.attachmentIds, conversationId, user.id)
         text, entities = d.mention_content(session, conversation, body.text, body.mentions)
         message_id = db.new_id()
         activity = d.make_activity(
             session, settings, conversation, user, message_id, text, body.textFormat, root_id, entities,
-            [{"contentType": "application/vnd.microsoft.teams.file.download.info", "name": f.name,
-              "content": {"downloadUrl": f"/api/files/{f.id}/content", "uniqueId": f.id,
-                          "fileType": f.name.rsplit(".", 1)[-1], "size": f.size}}
-             for f in files],
+            [d.file_attachment(f) for f in files], thread=root_id is not None,
         )
         message = db.Message(
             id=message_id, conversation_id=conversationId, author_id=user.id, reply_to_id=root_id,

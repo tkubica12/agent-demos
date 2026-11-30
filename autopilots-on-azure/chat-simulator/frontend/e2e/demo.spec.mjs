@@ -1,7 +1,10 @@
 import { test, expect } from "@playwright/test";
+import path from "node:path";
 
 const expiredUrl = process.env.TSIM_DEMO_E2E_EXPIRED_URL;
 const code = process.env.TSIM_DEMO_E2E_ACCESS_CODE;
+const agentKey = process.env.TSIM_DEMO_E2E_AGENT_KEY;
+const evidence = process.env.TSIM_DEMO_E2E_EVIDENCE;
 const warning = (page) => page.getByTestId("demo-warning");
 
 async function expectWarning(page) {
@@ -119,4 +122,77 @@ test("D03 an open real demo session is removed at its advertised deadline withou
   await expect(page.getByTestId("authenticated")).toHaveCount(0);
   await expect(page.getByTestId("auth-error")).toContainText(/demo.*expired/i);
   await expectWarning(page);
+});
+
+test("D04 structured agent markdown renders as a table and its copy icon copies only the agent response", async ({ page, context, baseURL }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL });
+  const token = await login(page);
+  const headers = { Authorization: `Bearer ${token.accessToken}` };
+  const users = await (await page.request.get("/api/users", { headers })).json();
+  const agent = users.find((user) => user.isAgent && user.displayName === "Copy Agent");
+  expect(agent, "Declarative demo agent is in the directory").toBeTruthy();
+  const created = await page.request.post("/api/chats", { headers, data: { memberIds: [agent.id] } });
+  expect(created.status()).toBe(201);
+  const chat = await created.json();
+  await page.locator(`[data-conversation-id="${chat.conversationId}"]`).click();
+  const composer = page.getByTestId("composer");
+  await composer.getByRole("textbox", { name: "Type a message", exact: true }).fill("Summarize the outage status");
+  const sent = page.waitForResponse((response) =>
+    response.request().method() === "POST" && /\/conversations\/[^/]+\/messages$/.test(new URL(response.url()).pathname));
+  await composer.getByRole("button", { name: "Send message", exact: true }).click();
+  const human = await (await sent).json();
+
+  const markdown = [
+    "### Outage summary",
+    "",
+    "**Two** sites need follow-up.",
+    "",
+    "| Site | Status | Owner |",
+    "| --- | --- | --- |",
+    "| Dukovany | Planned | Jana |",
+    "| Temelín | Monitoring | Petr |",
+    "",
+    "- Confirm crews",
+    "- Notify dispatch",
+    "",
+    "```",
+    "status: ready",
+    "```",
+  ].join("\n");
+  const posted = await page.request.post(
+    `/demo/${agentKey}/v3/conversations/${encodeURIComponent(chat.conversationId)}/activities`,
+    { data: { type: "message", text: markdown, textFormat: "markdown" } });
+  expect(posted.ok(), "Agent posts through the real demo connector").toBe(true);
+  const reply = page.locator(`article[data-message-id="${(await posted.json()).id}"]`);
+  const text = reply.locator(".message-text");
+  await expect(text.getByRole("heading", { name: "Outage summary" })).toBeVisible();
+  await expect(text.locator("strong", { hasText: "Two" })).toBeVisible();
+  await expect(text.locator("table th")).toHaveText(["Site", "Status", "Owner"]);
+  await expect(text.locator("table tbody tr")).toHaveCount(2);
+  await expect(text.locator("table td").first()).toHaveCSS("border-top-style", "solid");
+  await expect(text.locator("li")).toHaveText(["Confirm crews", "Notify dispatch"]);
+  await expect(text.locator("pre code")).toHaveText("status: ready");
+
+  const humanMessage = page.locator(`article[data-message-id="${human.id}"]`);
+  await expect(humanMessage).toContainText("Summarize the outage status");
+  await expect(humanMessage.getByRole("button", { name: "Copy response" })).toHaveCount(0);
+
+  await reply.getByRole("button", { name: "Copy response", exact: true }).click();
+  await expect(reply.getByRole("status")).toHaveText("Copied");
+  await expect(reply.getByRole("button", { name: "Response copied", exact: true })).toBeVisible();
+  const clipboard = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return {
+      plain: await navigator.clipboard.readText(),
+      types: [...item.types].sort(),
+      html: item.types.includes("text/html") ? await (await item.getType("text/html")).text() : "",
+    };
+  });
+  expect(clipboard.plain.replaceAll("\r\n", "\n"), "Windows clipboard stores CRLF line endings").toBe(markdown);
+  expect(clipboard.types).toEqual(["text/html", "text/plain"]);
+  expect(clipboard.html).toContain("<table");
+  expect(clipboard.html).toContain("Temelín");
+  expect(clipboard.html).not.toContain("<button");
+  await reply.screenshot({ path: path.join(evidence, "D04-agent-markdown-copy.png") });
+  await expect(reply.getByRole("button", { name: "Copy response", exact: true })).toBeVisible({ timeout: 5_000 });
 });

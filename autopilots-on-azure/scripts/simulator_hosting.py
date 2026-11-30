@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
 import time
 from pathlib import Path
 
@@ -11,14 +10,18 @@ from azure.containerapps.sandbox import SandboxGroupClient, SandboxVolume
 from azure.identity import AzureCliCredential
 
 from scripts.sandbox_services import (
-    DISK_IMAGE_AUDIENCE, prepare_disk_image, require_always_running, require_exec_success,
-    require_private_endpoint, require_service_health,
+    DISK_IMAGE_AUDIENCE, prepare_disk_image, require_always_running, require_private_endpoint,
+    require_service_health,
 )
 from scripts.simulator_channel import simulator_environment
+from scripts.simulator_upgrade import (
+    CONFIG_PATH, FILE_STORAGE_PATH, RELEASE_SERVICE, RELEASES, apply_release, release_environment, write_config,
+)
 
 
 VOLUME = "simulator-data"
-CONFIG_PATH = "/tmp/simulator-service.json"
+
+
 def save(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -54,14 +57,21 @@ def deploy_host(config: dict, binding: dict, platform: dict, image: dict, state_
                 raise ValueError("The simulator Data Disk has unexpected ownership or type.")
             existing = list(group._dp_get(group._group_path + "/sandboxes"))
             for item in existing:
-                if any(item.get("labels", {}).get(key) != value for key, value in labels.items()):
+                item_labels = item.get("labels", {})
+                if (any(item_labels.get(key) != labels[key] for key in ("app", "environment"))
+                        or item_labels.get("service") not in {"simulator", RELEASE_SERVICE}):
                     raise ValueError("Refusing to replace an unowned simulator Sandbox.")
+            for item in existing:
+                if item["labels"]["service"] == RELEASE_SERVICE:
+                    group.get_sandbox_client(item["id"]).begin_delete(polling_timeout=600).result()
+            existing = [item for item in existing if item["labels"]["service"] == "simulator"]
             if len(existing) > 1:
                 raise ValueError("Multiple simulator writers exist; inspect before continuing.")
             current = existing[0] if existing else None
-            if current and current["labels"].get("image") != fingerprint:
-                group.get_sandbox_client(current["id"]).begin_delete(polling_timeout=600).result()
-                current = None
+            application_directory = (
+                "" if current is None or current["labels"].get("image") == fingerprint
+                else f"{RELEASES}/{fingerprint}"
+            )
             if current is None:
                 if binding.get("private_network_enabled") and not binding.get("vnet_connection_name"):
                     raise ValueError("A private simulator requires its own native VNet connection.")
@@ -95,33 +105,31 @@ def deploy_host(config: dict, binding: dict, platform: dict, image: dict, state_
                 current = group._dp_put(group._group_path + "/sandboxes", body)
             sandbox = group.get_sandbox_client(current["id"])
             sandbox.ensure_running(timeout=600)
+            release = {
+                "release": fingerprint, "file_storage_path": FILE_STORAGE_PATH,
+                "application_directory": application_directory,
+            }
+            apply_release(group, sandbox, current["id"], binding=binding, labels=labels, disk=disk,
+                          image=image["image"], release=release)
             url = next((port.url for port in sandbox.get().ports if port.port == 8000), "")
             if not url.startswith("https://"):
                 raise RuntimeError("Simulator did not publish an HTTPS endpoint.")
             require_private_endpoint(url, binding)
             lifecycle = require_always_running(group, current["id"])
-            result = {**binding, **image, "sandbox_id": current["id"], "disk_image_id": disk,
+            result = {**binding, **image, **release, "sandbox_id": current["id"], "disk_image_id": disk,
                       "url": url.rstrip("/"), "lifecycle": lifecycle}
             save(state_path, result)
             return result
 
 
 def configure_host(config: dict, binding: dict, identities: dict, agents: list[dict]) -> None:
-    environment = simulator_environment(config, binding, identities, agents)
-    payload = {
-        "environment": environment,
-    }
+    environment = {**simulator_environment(config, binding, identities, agents), **release_environment(binding)}
     with AzureCliCredential(subscription=binding["subscription_id"], process_timeout=150) as credential:
         with group_client(binding, credential) as group:
             sandbox = group.get_sandbox_client(binding["sandbox_id"])
             sandbox.ensure_running(timeout=600)
-            sandbox.write_file(CONFIG_PATH + ".next", json.dumps(payload), mode="0600")
-            require_exec_success(sandbox.exec(
-                "chown 10001:10001 " + shlex.quote(CONFIG_PATH + ".next")
-                + " && chmod 0600 " + shlex.quote(CONFIG_PATH + ".next")
-                + " && mv " + shlex.quote(CONFIG_PATH + ".next") + " " + shlex.quote(CONFIG_PATH)),
-                                 "Activating simulator settings")
-            require_service_health(sandbox, 8000, health_path="/api/health")
+            write_config(sandbox, environment)
+            require_service_health(sandbox, 8000, binding.get("release", ""), health_path="/api/health")
 
 
 def wait_health(origin: str, path: str = "/health") -> dict:

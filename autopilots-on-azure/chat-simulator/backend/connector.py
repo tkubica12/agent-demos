@@ -2,7 +2,9 @@ import base64
 import binascii
 import copy
 import hashlib
+import html
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlparse
@@ -10,7 +12,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import db, domain as d, schemas
 from .channel import (
@@ -18,7 +20,10 @@ from .channel import (
     require_agent, resolve_conversation,
 )
 from .config import validate_transport_url
-from .uploads import store_bytes
+from .uploads import store_bytes, too_large
+
+# Connector uploads arrive as one base64 JSON document that is decoded in memory, so they keep a lower bound.
+AGENT_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
 def register_routes(app, channel, session_dependency, current_user, commit, change_reaction):
@@ -173,11 +178,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
             file_id = path[len(prefix):-len(suffix)]
             file = d.require_file(session, file_id, agent.user_id)
             file_ids.append(file_id)
-            normalized.append({
-                "contentType": FILE_DOWNLOAD, "name": file.name,
-                "content": {"uniqueId": file.id, "downloadUrl": f"/api/files/{file.id}/content",
-                            "fileType": file.name.rsplit(".", 1)[-1], "size": file.size},
-            })
+            normalized.append(d.file_attachment(file))
         files = d.attachable_files(session, file_ids, conversation.id, agent.user_id, message_id)
         return files, normalized
 
@@ -220,7 +221,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
                 if len(action.get(field, "")) > 28000:
                     raise HTTPException(422, "Suggested-action text exceeds the 28000 character limit")
 
-    def outgoing_activity(session, conversation, agent, body, activity_id, root_id, route_root=None):
+    def outgoing_activity(session, conversation, agent, body, activity_id, root_id, route_root=None, thread=False):
         author = session.get(db.User, agent.user_id)
         body = normalize_activity(body)
         if body.get("type") not in {"message", "typing"}:
@@ -230,8 +231,8 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
                 raise HTTPException(422, "Suggested actions require a message activity")
             validate_suggested_actions(session, conversation, body["suggestedActions"])
         supplied_conversation = body.get("conversation", {}).get("id")
-        thread = root_id or route_root
-        valid_ids = {conversation.id, f"{conversation.id};messageid={thread}"} if thread else {conversation.id}
+        chain = root_id or route_root
+        valid_ids = {conversation.id, f"{conversation.id};messageid={chain}"} if chain else {conversation.id}
         if supplied_conversation is not None and supplied_conversation not in valid_ids:
             raise HTTPException(403, "Activity conversation does not match the authorized route")
         text = body.get("text", "")
@@ -245,7 +246,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
         elif not isinstance(text, str) or len(text) > 28000:
             raise HTTPException(422, "Message text exceeds the 28000 character limit")
         value = d.make_activity(session, settings, conversation, author, activity_id, text,
-                                body.get("textFormat", "markdown"), root_id)
+                                body.get("textFormat", "markdown"), root_id, thread=thread)
         for key in ("type", "summary", "value", "importance", "inputHint", "speak", "attachmentLayout",
                     "suggestedActions"):
             if key in body:
@@ -270,18 +271,24 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
         value["text"], value["entities"] = d.mention_content(session, conversation, text, mentions)
         return value, body
 
-    async def send(conversationId, request, agent, session, replyToId=None):
+    async def send(conversationId, request, agent, session, replyToId=None, body=None):
         conversation, root_id = resolve_conversation(session, conversationId, agent.user_id)
-        body = normalize_activity(await bounded_json(request))
+        thread = root_id is not None
+        channel_thread = conversation.kind == "channel"
+        body = normalize_activity(await bounded_json(request) if body is None else body)
         reply_id = replyToId or body.get("replyToId")
         if reply_id:
             parent = session.scalar(select(db.Message).where(db.Message.id == reply_id))
             if parent is not None:
                 parent = target_message(session, conversation, reply_id, agent)
-                reply_root = parent.reply_to_id or parent.id
-                if root_id and root_id != reply_root:
-                    raise HTTPException(403, "Reply belongs to another thread")
-                root_id = reply_root
+                if channel_thread or thread:
+                    reply_root = d.thread_root(parent) or parent.id
+                    if root_id and root_id != reply_root:
+                        raise HTTPException(403, "Reply belongs to another thread")
+                    root_id = reply_root
+                else:
+                    # Chat replies on the plain route stay top-level; only the thread routes open reply chains.
+                    root_id = parent.reply_to_id or parent.id
             else:
                 event_query = select(db.AgentDelivery).where(db.AgentDelivery.activity["id"].as_string() == reply_id)
                 event = session.scalar(event_query.where(
@@ -293,7 +300,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
                     _, _, event_root = event.activity["conversation"]["id"].partition(";messageid=")
                     if root_id and root_id != (event_root or None):
                         raise HTTPException(403, "Reply event belongs to another thread")
-                    if event_root:
+                    if event_root and (channel_thread or thread):
                         _, root_id = resolve_conversation(session, event.activity["conversation"]["id"], agent.user_id)
                 else:
                     # Native continuation events have fresh UUIDs, not persisted message/thread IDs.
@@ -302,7 +309,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
                     except (ValueError, TypeError, AttributeError):
                         raise HTTPException(422, "Unknown reply references must be native continuation UUIDs") from None
         activity_id = db.new_id()
-        value, body = outgoing_activity(session, conversation, agent, body, activity_id, root_id)
+        value, body = outgoing_activity(session, conversation, agent, body, activity_id, root_id, thread=thread)
         author = session.get(db.User, agent.user_id)
         if value["type"] == "typing":
             # Native callers retain this ResourceResponse ID for subsequent message updates.
@@ -315,7 +322,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
             commit(session)
             expires_at = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
             hub.publish({"type": "typing", "conversationId": conversation.id,
-                         "replyToId": root_id if conversation.kind == "channel" else None,
+                         "replyToId": root_id if channel_thread or thread else None,
                          "actor": d.user_json(author), "expiresAt": expires_at})
             return {"id": activity_id}
         files, value["attachments"] = attachment_files(session, conversation, agent, body.get("attachments", []))
@@ -342,15 +349,140 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
                              agent=agent_dep, session=session_dep):
         return await send(conversationId, request, agent, session, replyToId)
 
+    def member_conversation(session, conversation_id, agent):
+        """Resolve a conversation for the Teams-shaped agent endpoints, using Teams error bodies."""
+        conversation = session.get(db.Conversation, conversation_id)
+        if conversation is None:
+            raise d.TeamsError(404, "ConversationNotFound", "Conversation not found.")
+        if agent.user_id not in d.conversation_users(session, conversation):
+            raise d.TeamsError(403, "BotNotInConversationRoster", "The bot is not part of the conversation roster.")
+        return conversation
+
+    def chain_root(session, conversation, root_id):
+        if conversation.kind == "personal":
+            raise d.TeamsError(400, "BadArgument", "Reply chains is not allowed in this thread type.")
+        root = session.scalar(select(db.Message).where(db.Message.id == root_id))
+        if root is None or root.conversation_id != conversation.id or d.thread_root(root) or root.deleted or (
+            not d.message_visible(root)
+        ):
+            raise d.TeamsError(404, "ActivityNotFoundInConversation", "Message does not exist in the thread.")
+        return root
+
+    def bounded_top(value, maximum):
+        if not 1 <= value <= maximum:
+            raise d.TeamsError(400, "BadArgument", f"top must be between 1 and {maximum}.")
+        return value
+
+    @router.post("/v3/conversations/{conversationId}/replyChains/{replyChainId}")
+    async def reply_chain(conversationId: str, replyChainId: str, request: Request,
+                          agent=agent_dep, session=session_dep):
+        if d.THREAD_MARKER in conversationId:
+            raise d.TeamsError(400, "BadArgument",
+                               "conversationId must be a thread id (19:...@...), not a reply-chain id (;messageid=) "
+                               "or a user id; the reply chain is identified by replyChainId")
+        conversation = member_conversation(session, conversationId, agent)
+        root = chain_root(session, conversation, replyChainId)
+        return await send(f"{conversation.id}{d.THREAD_MARKER}{root.id}", request, agent, session)
+
+    @router.get("/v3/directory/users")
+    async def directory_users(search: str = "", top: int = 20, agent=agent_dep, session=session_dep):
+        bounded_top(top, 50)
+        query = select(db.User).where(db.User.source != "agent")
+        needle = search.strip().lower()
+        if needle:
+            query = query.where(func.lower(db.User.display_name).contains(needle, autoescape=True)
+                                | func.lower(db.User.upn).contains(needle, autoescape=True))
+        users = session.scalars(query.order_by(db.User.display_name, db.User.id).limit(top))
+        return {"value": [{"id": user.id, "name": user.display_name, "aadObjectId": user.subject or None,
+                           "email": user.upn or None} for user in users]}
+
+    def plain_text(message):
+        activity = message.activity
+        action = activity.get("channelData", {}).get("clientAction")
+        text = action["displayText"] if action else activity.get("text", "")
+        text = re.sub(r"<at>(.*?)</at>", lambda match: "@" + html.unescape(match.group(1)), text)
+        if activity.get("textFormat") in {"xml", "html"}:
+            text = html.unescape(re.sub(r"<[^>]+>", "", text))
+        return text
+
+    def listed_messages(session, conversation):
+        return [message for message in session.scalars(select(db.Message).where(
+            db.Message.conversation_id == conversation.id,
+        ).order_by(db.Message.sequence)) if not message.deleted and d.message_visible(message)]
+
+    @router.get("/v3/conversations")
+    async def list_conversations(agent=agent_dep, session=session_dep):
+        chats = select(db.Chat.conversation_id).join(db.ChatMember).where(db.ChatMember.user_id == agent.user_id)
+        teams = select(db.TeamMember.team_id).where(db.TeamMember.user_id == agent.user_id)
+        conversations = session.scalars(select(db.Conversation).where(
+            db.Conversation.id.in_(chats) | db.Conversation.team_id.in_(teams),
+        ))
+        result = []
+        for conversation in conversations:
+            last = next(iter(reversed(listed_messages(session, conversation))), None)
+            result.append({
+                "id": conversation.id, "conversationType": conversation.kind,
+                "isGroup": conversation.kind != "personal", "topicName": conversation.name,
+                "members": [{"aadObjectId": None, **account(session.get(db.User, uid), session)}
+                            for uid in sorted(d.conversation_users(session, conversation))],
+                "lastMessageAt": last.created_at if last else None,
+            })
+        result.sort(key=lambda value: (value["lastMessageAt"] is not None, value["lastMessageAt"] or ""), reverse=True)
+        return {"conversations": result, "continuationToken": None}
+
+    @router.get("/v3/conversations/{conversationId}/messages")
+    async def conversation_messages(conversationId: str, top: int = 30, replyChainId: str | None = None,
+                                    agent=agent_dep, session=session_dep):
+        bounded_top(top, 100)
+        base, marker, legacy_root = conversationId.partition(d.THREAD_MARKER)
+        if marker:
+            if replyChainId not in {None, legacy_root}:
+                raise d.TeamsError(400, "BadArgument", "replyChainId does not match the reply-chain conversation id.")
+            replyChainId = legacy_root
+        conversation = member_conversation(session, base, agent)
+        messages = listed_messages(session, conversation)
+        replies = {}
+        for message in messages:
+            root = d.thread_root(message)
+            if root:
+                replies.setdefault(root, []).append(message)
+        if replyChainId is None:
+            selected = [message for message in messages if not d.thread_root(message)][-top:]
+        else:
+            root = chain_root(session, conversation, replyChainId)
+            selected = [root, *replies.get(root.id, [])[-top:]]
+        files = {}
+        for file in session.scalars(select(db.FileRecord).where(
+            db.FileRecord.message_id.in_([message.id for message in selected]),
+        ).order_by(db.FileRecord.id)):
+            files.setdefault(file.message_id, []).append({"name": file.name, "contentType": file.content_type,
+                                                         "size": file.size})
+        value = []
+        for message in selected:
+            author = session.get(db.User, message.author_id)
+            root = d.thread_root(message)
+            item = {
+                "id": message.id, "replyChainId": root or message.id, "replyToId": root,
+                "from": {"aadObjectId": None, **account(author, session),
+                         "role": "bot" if author.source == "agent" else "user"},
+                "text": plain_text(message), "timestamp": message.created_at,
+                "attachments": files.get(message.id, []),
+            }
+            if not root:
+                item["replyCount"] = len(replies.get(message.id, []))
+            value.append(item)
+        return {"value": value}
+
     @router.put("/v3/conversations/{conversationId}/activities/{activityId}")
     async def update_activity(conversationId: str, activityId: str, request: Request,
                               agent=agent_dep, session=session_dep):
         conversation, route_root = resolve_conversation(session, conversationId, agent.user_id)
         message = target_message(session, conversation, activityId, agent, own=True)
-        if route_root and (message.reply_to_id or message.id) != route_root:
+        if route_root and (d.thread_root(message) or message.id) != route_root:
             raise HTTPException(403, "Activity belongs to another thread")
         body = await bounded_json(request)
-        value, body = outgoing_activity(session, conversation, agent, body, message.id, message.reply_to_id, route_root)
+        value, body = outgoing_activity(session, conversation, agent, body, message.id, message.reply_to_id, route_root,
+                                        thread=d.thread_root(message) is not None)
         if value["type"] != "message":
             raise HTTPException(422, "Only messages can be updated")
         files, value["attachments"] = attachment_files(
@@ -375,7 +507,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
     async def delete_activity(conversationId: str, activityId: str, agent=agent_dep, session=session_dep):
         conversation, root_id = resolve_conversation(session, conversationId, agent.user_id)
         message = target_message(session, conversation, activityId, agent, own=True)
-        if root_id and (message.reply_to_id or message.id) != root_id:
+        if root_id and (d.thread_root(message) or message.id) != root_id:
             raise HTTPException(403, "Activity belongs to another thread")
         was_typing = message.activity.get("type") == "typing"
         d.delete_message(session, message)
@@ -388,7 +520,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
     async def reaction(conversationId, activityId, reactionType, agent, session, removed):
         conversation, root_id = resolve_conversation(session, conversationId, agent.user_id)
         message = target_message(session, conversation, activityId, agent)
-        if root_id and (message.reply_to_id or message.id) != root_id:
+        if root_id and (d.thread_root(message) or message.id) != root_id:
             raise HTTPException(403, "Activity belongs to another thread")
         emoji = "👀" if reactionType == "1f440_eyes" else REACTIONS.get(reactionType, reactionType)
         try:
@@ -459,7 +591,8 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
                 not isinstance(u, dict) or not isinstance(u.get("id"), str) for u in members
             ):
                 raise HTTPException(422, "Registered member ChannelAccounts are required")
-            member_ids = {u["id"] for u in members} | {agent.user_id}
+            member_ids = {agent.user_id if u["id"] == f"28:{agent.client_id}" else u["id"] for u in members}
+            member_ids |= {agent.user_id}
             users = [session.get(db.User, uid) for uid in sorted(member_ids)]
             if len(member_ids) < 2 or any(user is None for user in users):
                 raise HTTPException(422, "Conversation requires registered directory members")
@@ -507,14 +640,16 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
     @router.post("/v3/conversations/{conversationId}/attachments")
     async def upload_attachment(conversationId: str, request: Request, agent=agent_dep, session=session_dep):
         conversation, _ = resolve_conversation(session, conversationId, agent.user_id)
-        body = await bounded_json(request, ((settings.max_file_bytes + 2) // 3) * 4 + 64 * 1024)
+        limit = min(settings.max_file_bytes, AGENT_UPLOAD_BYTES)
+        encoded_limit = ((limit + 2) // 3) * 4
+        body = await bounded_json(request, encoded_limit + 64 * 1024)
         if set(body) - {"name", "type", "originalBase64", "thumbnailBase64"} or body.get("thumbnailBase64"):
             raise HTTPException(422, "Only an original attachment view is supported")
         encoded = body.get("originalBase64")
         if not isinstance(encoded, str):
             raise HTTPException(422, "originalBase64 is required")
-        if len(encoded) > ((settings.max_file_bytes + 2) // 3) * 4:
-            raise HTTPException(413, "File exceeds the 25 MB (26214400 bytes) limit")
+        if len(encoded) > encoded_limit:
+            raise too_large(limit)
         try:
             payload = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error):
@@ -522,7 +657,7 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
         file_id, conversation_id, user_id = db.new_id(), conversation.id, agent.user_id
         session.rollback()
         try:
-            metadata = store_bytes(storage, file_id, payload, settings.max_file_bytes,
+            metadata = store_bytes(storage, file_id, payload, limit,
                                    body.get("name"), body.get("type"))
             d.require_conversation(session, conversation_id, user_id)
             file = db.FileRecord(id=file_id, conversation_id=conversation_id, uploader_id=user_id, **metadata)
@@ -579,8 +714,9 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
         if kind in {"postBack", "Action.Submit"}:
             display = ""
         activity_id = db.new_id()
-        root_id = (message.reply_to_id or message.id) if conversation.kind == "channel" else None
-        activity = d.make_activity(session, settings, conversation, user, activity_id, text, "plain", root_id)
+        root_id = d.action_root(conversation, message)
+        activity = d.make_activity(session, settings, conversation, user, activity_id, text, "plain", root_id,
+                                   thread=root_id is not None)
         activity["replyToId"] = message.id
         activity["recipient"] = {"id": f"28:{agent.client_id}"}
         if kind in {"messageBack", "Action.Submit"} and "value" in action:
@@ -640,8 +776,9 @@ def register_routes(app, channel, session_dependency, current_user, commit, chan
             raise HTTPException(422, "Channel card actions require object data")
         data = {**data, **body.inputs}
         activity_id = db.new_id()
-        root_id = message.reply_to_id or message.id if conversation.kind == "channel" else None
-        activity = d.make_activity(session, settings, conversation, user, activity_id, "", "plain", root_id)
+        root_id = d.action_root(conversation, message)
+        activity = d.make_activity(session, settings, conversation, user, activity_id, "", "plain", root_id,
+                                   thread=root_id is not None)
         activity["replyToId"] = message.id
         activity["recipient"] = {"id": f"28:{agent.client_id}"}
         invoke = action["type"] == "Action.Execute"

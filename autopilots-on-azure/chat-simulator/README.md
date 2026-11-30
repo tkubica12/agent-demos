@@ -26,6 +26,7 @@ Local protocol/widget tests do not establish deployed model or browser acceptanc
 | [Declarative agents](#declarative-agents) | Register agents in the simulator |
 | [HTML widgets](#html-widgets) | Understand widget limits and isolation |
 | [Explicit, expiring demo mode](#explicit-expiring-demo-mode) | Test without Entra, using test data only |
+| [Threads, files and agent reads](#threads-files-and-agent-reads) | Understand group threads, attachments and proactive Connector reads |
 | [Environment contract](#environment-contract) | Look up every setting |
 | [Checks and boundaries](#checks-and-boundaries) | Run tests and know what is out of scope |
 
@@ -233,6 +234,54 @@ In either mode, inbound files use single-file 15-minute capability URLs at
 Capabilities still check agent enablement/membership and are refused after demo
 expiry. Do not log capability query strings.
 
+## Threads, files and agent reads
+
+**Threads.** Channels and group chats support one level of Teams-style threads;
+personal (1:1) chats do not. *Reply in thread* on a top-level (L1) message opens
+the thread pane; replies (L2) are hidden from the main timeline and the root shows
+`N replies`, the reply authors and the last reply time. A message is a thread reply
+only when its stored Activity `conversation.id` is `{conversationId};messageid={rootId}`;
+`replyToId` alone (for example an agent answer sent to
+`/v3/conversations/{id}/activities/{replyToId}`) stays top-level, so existing data
+renders unchanged.
+
+Inbound Activities carry `channelData.replyChain.id` (own id for L1, root id for L2).
+Group chats also carry `channelData.chat.id`; L2 uses
+`conversation.id={chatId};messageid={rootId}` and `replyToId={rootId}`. Agents post
+into a thread with `POST /v3/conversations/{chatId};messageid={rootId}/activities[/{id}]`
+or `POST /v3/conversations/{chatId}/replyChains/{rootId}`; plain
+`/v3/conversations/{chatId}/activities[/{id}]` stays top-level. `replyChains`
+errors use Teams bodies `{"error": {"code", "message"}}`: 400 `BadArgument` for a
+`;messageid=` conversation id or a personal chat, 404 `ConversationNotFound`, 404
+`ActivityNotFoundInConversation` for an unknown or non-root message, 403
+`BotNotInConversationRoster`.
+
+**Files.** Attach with *+*, drag and drop onto the conversation or thread pane, or
+paste from the clipboard. Pasted screenshots become ordinary attachments named
+`pasted-image-YYYYMMDD-HHMMSS.png`; PNG/JPEG/GIF/WebP types are verified from the
+file signature and shown as previews. Agents receive every file as a
+`application/vnd.microsoft.teams.file.download.info` attachment whose
+`content.downloadUrl` is the capability URL above and whose `contentType` and name
+are exact. User uploads stream to a `.partial` file that is renamed when complete,
+and all downloads stream; the
+per-file limit is `TSIM_MAX_FILE_BYTES` (default 250 MiB) and the UI reads it from
+`/api/config`. The Connector base64 upload `POST /v3/conversations/{id}/attachments`
+is decoded in memory and therefore keeps a 25 MiB cap. New files are written under
+`TSIM_FILE_STORAGE_PATH`; reads and deletes fall back to `TSIM_STORAGE_PATH`, so
+files from earlier releases need no migration. The demo signing key stays beside
+`TSIM_STORAGE_PATH`.
+
+**Agent reads** (same bearer/demo auth as other `/v3` routes; agent must be a member):
+
+| Route | Returns |
+| --- | --- |
+| `GET /v3/directory/users?search=&top=` | Human users (`id`, `name`, `aadObjectId`, `email`), name/email substring, `top` 1-50 (20) |
+| `GET /v3/conversations` | The agent's conversations with type, topic, members and `lastMessageAt`, newest first |
+| `GET /v3/conversations/{id}/messages?top=&replyChainId=` | Last `top` (1-100, 30) top-level messages, or a root plus its replies, oldest first |
+
+`POST /v3/conversations` with `members` and an optional `activity` starts a 1:1 or
+group chat proactively. `/api/health` returns `release` from `TSIM_RELEASE`.
+
 ## Environment contract
 
 | Variable | Default / requirement |
@@ -250,7 +299,10 @@ expiry. Do not log capability query strings.
 | `TSIM_CHANNEL_CLIENT_SECRET` | Legacy optional Entra secret alternative; never combine with managed identity, never use in demo |
 | `TSIM_SERVICE_URL` | `http://127.0.0.1:5173`; set to externally reachable simulator origin, HTTPS in production |
 | `TSIM_DATABASE_URL` | SQLite only; local `data/simulator.db`, image `sqlite:////data/simulator.db` |
-| `TSIM_STORAGE_PATH` | Local `data/files`; image `/data/files` |
+| `TSIM_STORAGE_PATH` | Local `data/files`; image `/data/files`; legacy file reads and demo key parent |
+| `TSIM_FILE_STORAGE_PATH` | Optional; defaults to `TSIM_STORAGE_PATH`; new uploads only (for example a blobfuse2 mount) |
+| `TSIM_MAX_FILE_BYTES` | Optional positive integer; `262144000` (250 MiB) per file |
+| `TSIM_RELEASE` | Optional release label echoed by `/api/health` |
 | `TSIM_AGENTS_JSON` | Optional registration array; secret in demo |
 | `TSIM_AGENTS_FILE` | Alternative registration JSON file path |
 | `TSIM_DEMO_ACCESS_CODE` | Required >=20 characters only for demo; generate randomly |
@@ -275,10 +327,13 @@ node tools\run_browser_tests.mjs
 node tools\run_demo_browser_tests.mjs
 ```
 
-The isolated four-persona browser suite exercises collaboration, files, reconnect,
-restart/persistence and protocol exports. Backend tests cover demo expiry,
+The isolated four-persona browser suite exercises collaboration, channel and
+group-chat threads, files (including drag and drop and clipboard paste), reconnect,
+restart/persistence and protocol exports; it pins `TSIM_MAX_FILE_BYTES` to 25 MiB
+to keep boundary uploads small. Backend tests cover demo expiry,
 signed sessions, rate limits, deterministic identities, strict/idempotent seeding,
-per-agent delivery/Connector auth, typing, cards, reactions and file capabilities.
+per-agent delivery/Connector auth, thread Activity shapes, agent read routes,
+upgrades of an earlier database, typing, cards, reactions and file capabilities.
 These synthetic checks are not a deployed Entra/managed-identity or Hermes test.
 After deployment verify real login, owner identity, six agent replies, cards/files
 and expiry through the actual hosting ingress; see [SETUP.md](SETUP.md).

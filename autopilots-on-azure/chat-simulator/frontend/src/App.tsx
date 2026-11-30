@@ -65,6 +65,7 @@ export function App() {
     </div>}
     <div className="app-content"><EmojiProvider>
       {session ? <Workspace key={`${session.mode}:${session.user.id}`} session={session} dark={dark} onTheme={theme}
+        maxFileBytes={config?.maxFileBytes}
         onSwitchAccount={() => {
           sessionStorage.removeItem("tsim.testPersona"); setSession(null); setError(""); setAccessCode("");
         }} />

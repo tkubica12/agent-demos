@@ -39,8 +39,8 @@ For Word operations, use the fixed `m365-collaboration.minimax_docx_*` tools ins
 
 9. Upload only through `m365-collaboration.upload_office_file` using the original sharing URL, local path, and returned `expectedETag`. A `status=source_changed` result means another human changed the document; it was not overwritten. Download the latest version and repeat the edit, or cancel.
 10. After success, validation failure, or a non-retryable upload failure, call `m365-collaboration.delete_local_office_file`. Do not delete a file retained by a structured `locked` result; the pending publish operation owns its bounded cleanup.
-11. Report the returned `lastModifiedBy`, `eTag`, and `webUrl`. Use Work IQ Teams file tools when the user wants the result delivered in Teams.
-12. For long Teams workflows, send concise milestone updates with Work IQ Teams to the current conversation. Do not expose reasoning, document contents, operation IDs, or private paths.
+11. Report the returned `lastModifiedBy`, `eTag`, and `webUrl`. Use Work IQ Teams file tools when the user wants the result delivered in Teams; in the Agent Chat Simulator, post the `webUrl` with `simulator-chat.send_message`.
+12. For long Teams workflows, send concise milestone updates to the current conversation with Work IQ Teams, or with `simulator-chat.send_message` when the Agent Chat Simulator is the chat channel. Do not expose reasoning, document contents, operation IDs, or private paths.
 
 ## Locked original
 
@@ -54,7 +54,7 @@ When an upload returns `status=locked`, the validated edit is retained privately
 4. If the lock persists, explain the two outcomes but do not require the user to type a command. The bridge renders a predefined Adaptive Card:
    - keep retrying the shared original in the background for up to 24 hours, then share a copy automatically;
    - send an explicitly shared editable copy now.
-5. For a copy, call `publish_pending_office_copy` only after explicit user choice and pass the invoking user's Entra ID as `recipient_identifier`. The tool must confirm a user-specific write permission before returning the Agent User drive item. Then send that URL through Work IQ Teams. `SendFileToUser(fileUrl=...)` does not grant access to an existing Agent User file. Explain that the copy has a separate version/comment history. If the original changed after a generic edit, also explain that the copy is based on the earlier source.
+5. For a copy, call `publish_pending_office_copy` only after explicit user choice and pass the invoking user's Entra ID as `recipient_identifier`. The tool must confirm a user-specific write permission before returning the Agent User drive item. Then send that URL through Work IQ Teams, or `simulator-chat.send_message` in the Agent Chat Simulator. `SendFileToUser(fileUrl=...)` does not grant access to an existing Agent User file. Explain that the copy has a separate version/comment history. If the original changed after a generic edit, also explain that the copy is based on the earlier source.
 6. For cancellation, call `cancel_pending_office_publish`.
 7. `patch_word_text` returns a retryable `status=source_changed` when another user saved the original during publish. Nothing was overwritten and the edit is retained; handle it like a lock and call `retry_pending_office_publish`. A non-retryable `source_changed` means the target paragraph itself changed. Before repeating an edit after it, cancel the pending operation so its older bytes cannot be reused accidentally.
 8. If a later turn crosses a native transcript rotation and no longer contains the operation ID, call `find_pending_office_publishes` with the same private conversation scope. Use the matching pending operation without exposing its ID.

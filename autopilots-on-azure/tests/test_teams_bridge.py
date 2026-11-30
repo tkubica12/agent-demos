@@ -19,14 +19,17 @@ import bridge.app as bridge_app
 from bridge.app import (
     _teams_memory,
     _teams_diag,
+    _teams_history_checked,
     bot_is_mentioned,
     delete_message_reaction,
     document_result_activity,
     format_teams_context,
     format_teams_event_prompt,
     agent_memory_record,
+    address_teams_reply_chain,
     memory_has_agent_message_id,
     handle_document_card_action,
+    hydrate_teams_memory,
     handle_teams_invoke,
     notification_prompt,
     normalize_agent365_activity_body,
@@ -88,6 +91,69 @@ class FakeReactionSession:
     def delete(self, path):
         self.calls.append(("DELETE", path))
         return FakeReactionResponse()
+
+
+class FakeHistoryResponse:
+    def __init__(self, payload, status=200):
+        self.payload = payload
+        self.status = status
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def json(self):
+        return self.payload
+
+    async def text(self):
+        return json.dumps(self.payload)
+
+
+class FakeHistorySession:
+    def __init__(self, messages):
+        self.messages = messages
+        self.calls = []
+
+    def get(self, path, params=None):
+        self.calls.append((path, params))
+        return FakeHistoryResponse({"value": self.messages})
+
+
+SIMULATOR_ENVIRONMENT = {
+    "USE_AGENTIC_AUTH": "true",
+    "SIMULATOR_CHANNEL_CLIENT_ID": "11111111-1111-1111-1111-111111111111",
+    "SIMULATOR_SERVICE_URL": "https://simulator.example",
+    "AGENT365_TENANT_ID": "22222222-2222-2222-2222-222222222222",
+    "AGENT365_BLUEPRINT_CLIENT_ID": "33333333-3333-3333-3333-333333333333",
+    "AGENT365_AGENT_IDENTITY_CLIENT_ID": "44444444-4444-4444-4444-444444444444",
+}
+
+
+def history_message(message_id, sender_id, name, text, *, reply_to=None, minute=0):
+    return {
+        "id": message_id, "replyChainId": reply_to or message_id, "replyToId": reply_to,
+        "from": {"id": sender_id, "name": name, "role": "bot" if sender_id == "agent-user" else "user"},
+        "text": text, "timestamp": f"2026-05-01T10:{minute:02d}:00Z", "attachments": [],
+    }
+
+
+def group_activity(**values):
+    activity = {
+        "type": "message",
+        "id": "reply-2",
+        "text": "Any update?",
+        "service_url": "https://simulator.example/",
+        "from_": ns(id="user-a", name="Adele"),
+        "recipient": ns(id="agent-user", name="Hermes"),
+        "entities": [],
+        "conversation": ns(conversation_type="groupChat", id="19:chat@thread.v2;messageid=root-1"),
+        "reply_to_id": "root-1",
+        "channel_data": {"replyChain": {"id": "root-1"}, "chat": {"id": "19:chat@thread.v2"}},
+    }
+    activity.update(values)
+    return ns(**activity)
 
 
 class FakeTypingContext:
@@ -415,7 +481,8 @@ class TeamsBridgeTests(unittest.TestCase):
             return_value=AgentResponse(text="Completed", raw={})
         )
         attachment = SimpleNamespace(
-            metadata=lambda: {"name": "form.docx"}
+            metadata=lambda: {"name": "form.docx"},
+            vision_input=False,
         )
         auth = AgentAuthContext(
             selected_mode="agent_identity",
@@ -784,6 +851,7 @@ class TeamsBridgeTests(unittest.TestCase):
     def tearDown(self):
         _teams_memory.clear()
         _teams_diag.clear()
+        _teams_history_checked.clear()
 
     def test_runtime_display_name_is_used_for_hermes_memory(self):
         previous = {
@@ -1167,6 +1235,100 @@ class TeamsBridgeTests(unittest.TestCase):
             teams_session_key(activity),
             "teams:channel:conversation-1;messageid=root-message:team:team-1:channel:channel-1:thread:root-message",
         )
+
+    def test_group_chat_threads_get_their_own_session_while_top_level_keys_stay(self):
+        top_level = ns(
+            type="message", id="root-1",
+            conversation=ns(conversation_type="groupChat", id="19:chat@thread.v2"),
+            channel_data={"replyChain": {"id": "root-1"}, "chat": {"id": "19:chat@thread.v2"}},
+        )
+        reply_chain_only = group_activity(
+            conversation=ns(conversation_type="groupChat", id="19:chat@thread.v2"),
+        )
+        personal = ns(type="message", id="m-1", conversation=ns(conversation_type="personal", id="a:personal"))
+
+        self.assertEqual(teams_session_key(top_level), "teams:groupchat:19:chat@thread.v2")
+        self.assertEqual(teams_session_key(group_activity()), "teams:groupchat:19:chat@thread.v2:thread:root-1")
+        self.assertEqual(teams_session_key(reply_chain_only), "teams:groupchat:19:chat@thread.v2:thread:root-1")
+        self.assertEqual(teams_session_key(personal), "teams:personal:a:personal")
+        self.assertEqual(teams_signal_type(reply_chain_only, message="Any update?"), "reply_in_thread_without_bot_mention")
+
+        address_teams_reply_chain(reply_chain_only)
+        address_teams_reply_chain(top_level)
+
+        self.assertEqual(reply_chain_only.conversation.id, "19:chat@thread.v2;messageid=root-1")
+        self.assertEqual(teams_session_key(reply_chain_only), "teams:groupchat:19:chat@thread.v2:thread:root-1")
+        self.assertEqual(top_level.conversation.id, "19:chat@thread.v2")
+
+    def test_new_group_thread_is_seeded_from_simulator_reply_chain(self):
+        activity = group_activity()
+        session = FakeHistorySession([
+            history_message("root-1", "user-b", "Bob", "Can someone check the outage?", minute=1),
+            history_message("reply-1", "agent-user", "Hermes", "I checked: two sites are affected.", reply_to="root-1", minute=2),
+            history_message("reply-2", "user-a", "Adele", "Any update?", reply_to="root-1", minute=3),
+        ])
+        ctx = ns(activity=activity, turn_state={"ConnectorClient": ns(client=session)})
+        session_key = teams_session_key(activity)
+
+        with patch.dict(os.environ, SIMULATOR_ENVIRONMENT):
+            asyncio.run(hydrate_teams_memory(ctx, session_key, anchor_id="root-1"))
+
+        self.assertEqual(
+            session.calls,
+            [("v3/conversations/19:chat@thread.v2/messages", {"top": "20", "replyChainId": "root-1"})],
+        )
+        self.assertEqual([event["activityId"] for event in _teams_memory[session_key]], ["root-1", "reply-1"])
+        self.assertEqual(_teams_memory[session_key][1]["role"], "agent")
+        self.assertEqual(
+            teams_response_contract(activity, "reply_in_thread_without_bot_mention", session_key=session_key),
+            "must_answer",
+        )
+        self.assertIn("Can someone check the outage?", format_teams_context(
+            session_key, signal_type="reply_in_thread_without_bot_mention", response_contract="must_answer",
+        ))
+
+    def test_stale_simulator_chat_memory_merges_unseen_agent_messages_only(self):
+        activity = ns(
+            type="message", id="user-2", text="Yes, approved.", service_url="https://simulator.example",
+            recipient=ns(id="agent-user", name="Hermes"),
+            conversation=ns(conversation_type="personal", id="a:personal"), reply_to_id=None, channel_data={},
+        )
+        session_key = teams_session_key(activity)
+        remember_teams_event(session_key, {"role": "user", "activityId": "user-1", "text": "Hello", "ts": 1777629660.0})
+        session = FakeHistorySession([
+            history_message("user-1", "user-a", "Adele", "Hello", minute=1),
+            history_message("agent-9", "agent-user", "Hermes", "Can I approve the change request CR-7?", minute=5),
+            history_message("user-x", "user-a", "Adele", "unseen user text", minute=6),
+            history_message("user-2", "user-a", "Adele", "Yes, approved.", minute=7),
+        ])
+        ctx = ns(activity=activity, turn_state={"ConnectorClient": ns(client=session)})
+
+        with patch.dict(os.environ, SIMULATOR_ENVIRONMENT):
+            asyncio.run(hydrate_teams_memory(ctx, session_key))
+            asyncio.run(hydrate_teams_memory(ctx, session_key))
+
+        self.assertEqual(session.calls, [("v3/conversations/a:personal/messages", {"top": "20"})])
+        self.assertEqual([event["activityId"] for event in _teams_memory[session_key]], ["user-1", "agent-9"])
+        self.assertTrue(memory_has_agent_message_id(session_key, "agent-9"))
+
+    def test_teams_thread_without_history_api_is_seeded_from_parent_memory(self):
+        activity = group_activity(service_url="https://smba.trafficmanager.net/emea/")
+        remember_teams_event("teams:groupchat:19:chat@thread.v2", {"role": "user", "activityId": "root-1", "text": "Root post"})
+        ctx = ns(activity=activity, turn_state={})
+
+        asyncio.run(hydrate_teams_memory(ctx, teams_session_key(activity), anchor_id="root-1"))
+
+        self.assertEqual([event["text"] for event in _teams_memory[teams_session_key(activity)]], ["Root post"])
+
+    def test_unavailable_history_is_recorded_without_blocking_the_turn(self):
+        activity = group_activity()
+        ctx = ns(activity=activity, turn_state={})
+
+        with patch.dict(os.environ, SIMULATOR_ENVIRONMENT):
+            asyncio.run(hydrate_teams_memory(ctx, teams_session_key(activity)))
+
+        self.assertEqual(_teams_diag[0]["event"], "channelHistoryUnavailable")
+        self.assertEqual(_teams_diag[0]["replyChainId"], "root-1")
 
     def test_status_reaction_is_only_for_public_forwarded_messages(self):
         self.assertTrue(

@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from bridge.runtime.base import AgentRequest, AgentResponse, DreamRequest, DreamResponse
 from bridge.telemetry import runtime_trace_headers
 from bridge.generated_files import (
-    GeneratedAttachment, GeneratedFileError, ID_PATTERN, MAX_FILES, MAX_FILE_BYTES,
+    GeneratedAttachment, GeneratedFileError, ID_PATTERN, InputFile, MAX_FILES, MAX_FILE_BYTES,
     INPUT_SCOPE_HEADER, RUN_HEADER, SCOPE_HEADER, conversation_file_scope, generated_files_enabled,
     input_file_scope, validate_generated_bytes,
 )
@@ -42,7 +42,46 @@ LEARNING_TRANSPARENCY = (
 PRIVATE_SESSION_PREFIX = "private:"
 OWNER_DIGEST_REFERENCE_KEY = "learning-owner-personal-chat"
 NATIVE_RUN_POLL_INTERVAL_SECONDS = 0.5
+NATIVE_RUN_MAX_BODY_BYTES = 9_000_000
 logger = logging.getLogger(__name__)
+
+
+async def _file_chunks(original: InputFile):
+    for chunk in original.chunks():
+        yield chunk
+
+
+def native_run_input(
+    prompt: str, images: tuple[InputFile, ...], *, reserved_bytes: int,
+) -> str | list[dict[str, Any]]:
+    """Build the /v1/runs input, attaching images as data URLs within the Hermes request cap."""
+    if not images:
+        return prompt
+    used = reserved_bytes + len(json.dumps(prompt).encode("utf-8")) + 256
+    parts: list[dict[str, Any]] = []
+    omitted: list[str] = []
+    for image in images:
+        encoded_size = 4 * ((image.size + 2) // 3) + len(image.content_type) + 64
+        if used + encoded_size > NATIVE_RUN_MAX_BODY_BYTES:
+            omitted.append(image.name)
+            continue
+        used += encoded_size
+        data = image.path.read_bytes()
+        if len(data) != image.size or hashlib.sha256(data).hexdigest() != image.sha256:
+            raise GeneratedFileError("An image attachment changed before it was sent to the runtime.")
+        parts.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:{image.content_type};base64,{base64.b64encode(data).decode('ascii')}"},
+        })
+    text = prompt
+    if omitted:
+        text += (
+            "\n\n[Images not attached because the runtime request size limit was reached: "
+            + ", ".join(omitted) + ". Tell the user you could not view them.]"
+        )
+    if not parts:
+        return text
+    return [{"role": "user", "content": [{"type": "text", "text": text}, *parts]}]
 
 
 class DreamExecutionUncertainError(RuntimeError):
@@ -207,13 +246,19 @@ def bridge_instructions(request: AgentRequest) -> str:
         )
     microsoft_365 = ""
     microsoft_365_parts = []
-    from bridge.channel_auth import simulator_channel_configured
+    from bridge.channel_auth import agent365_auth_configured, simulator_channel_configured
 
     agentic_tools = not simulator_channel_configured()
     collaboration_enabled = agentic_tools and bool(
         _configured_env("M365_COLLABORATION_MCP_URL")
     )
-    teams_enabled = agentic_tools and bool(_configured_env("WORKIQ_TEAMS_MCP_URL"))
+    simulator_chat_enabled = agentic_tools and agent365_auth_configured() and all(
+        _configured_env(name)
+        for name in ("SIMULATOR_SERVICE_URL", "SIMULATOR_CHANNEL_CLIENT_ID", "AGENT365_AGENT_IDENTITY_CLIENT_ID")
+    )
+    teams_enabled = (
+        agentic_tools and not simulator_chat_enabled and bool(_configured_env("WORKIQ_TEAMS_MCP_URL"))
+    )
     if collaboration_enabled:
         operation_scope = hashlib.sha256(
             (
@@ -247,6 +292,20 @@ def bridge_instructions(request: AgentRequest) -> str:
             "and outcomes only; never expose reasoning, tool arguments, tokens, "
             "or private document content. Use workiq-mail for email and reply "
             "through the originating workload."
+        )
+    if simulator_chat_enabled:
+        microsoft_365_parts.append(
+            "People chat with you in the Agent Chat Simulator, not in Microsoft Teams. Use the simulator-chat "
+            "tools to reach people: find_people resolves a person, list_chats finds existing chats, read_messages "
+            "reads a chat or one thread, and send_message starts or continues a conversation (person_id for a "
+            "one-to-one chat, conversation_id for an existing chat, conversation_id with reply_chain_id for a "
+            "thread, member_ids with topic for a new group chat). Never use workiq-teams to message people; they "
+            "cannot see Teams chats. Your answer to the current message is delivered by the gateway, so use "
+            "send_message only for other people or chats, proactive project follow-up, and progress. Replies "
+            "arrive later as normal chat messages. Clearly identify yourself as the digital Worker, contact only "
+            "relevant people, state the reason and requested action, and avoid repeated outreach. For long tasks, "
+            "send at most three meaningful milestone updates and no more than one per minute. Report actions and "
+            "outcomes only; never expose reasoning, tool arguments, tokens, or private document content."
         )
     if microsoft_365_parts:
         microsoft_365 = "\n\n" + "\n\n".join(microsoft_365_parts)
@@ -284,9 +343,9 @@ def bridge_instructions(request: AgentRequest) -> str:
             "\n\nWhen a bounded Teams choice, confirmation, vote, short "
             "form, status, risk display, facts, or short table would "
             "materially improve the answer, load the interactive-ui skill "
-            "and use its semantic Adaptive Card request. Plain text remains "
-            "the default. Never author raw Adaptive Card JSON or action "
-            "tokens."
+            "and use its semantic Adaptive Card request. A normal markdown "
+            "reply remains the default. Never author raw Adaptive Card "
+            "JSON or action tokens."
         )
     generated_apps = ""
     if _configured_env("AUTOPILOT_BRIDGE_URL"):
@@ -1109,10 +1168,13 @@ class HermesRuntimeAdapter:
                 body={"sessionId": transcript_id, "deliveryReference": delivery_reference},
             )
         body = {
-            "input": request.prompt,
             "instructions": bridge_instructions(request),
             "session_id": transcript_id,
         }
+        body["input"] = native_run_input(
+            request.prompt, request.input_images,
+            reserved_bytes=len(json.dumps(body).encode("utf-8")),
+        )
         if receipt is not None and not receipt["native_scope"]:
             durable_transport.journal().update(
                 queue, correlation, native_scope=native_scope, admission_at=time.time(),
@@ -1139,23 +1201,23 @@ class HermesRuntimeAdapter:
                     headers[INPUT_SCOPE_HEADER] = input_scope
                     turn_id = ""
                     for index, original in enumerate(request.input_files, 1):
-                        digest = hashlib.sha256(original.data).hexdigest()
                         uploaded = await client.put(
                             f"{base_url}/internal/turn-inputs/{quote(key, safe='')}/{index}",
                             headers={
                                 **headers, "X-Autopilot-Key": api_key,
                                 "X-Autopilot-Input-Name": quote(original.name, safe=""),
                                 "X-Autopilot-Input-Type": original.content_type,
-                                "X-Autopilot-Input-Size": str(len(original.data)),
-                                "X-Autopilot-Input-SHA256": digest,
-                            }, content=original.data,
+                                "X-Autopilot-Input-Size": str(original.size),
+                                "X-Autopilot-Input-SHA256": original.sha256,
+                                "Content-Length": str(original.size),
+                            }, content=_file_chunks(original),
                         )
                         uploaded.raise_for_status()
                         entry = uploaded.json()
                         if (
                             uploaded.status_code != 201 or not ID_PATTERN.fullmatch(str(entry.get("turnId", "")))
-                            or entry.get("index") != index or entry.get("sha256") != digest
-                            or entry.get("size") != len(original.data)
+                            or entry.get("index") != index or entry.get("sha256") != original.sha256
+                            or entry.get("size") != original.size
                             or turn_id and entry["turnId"] != turn_id
                         ):
                             raise GeneratedFileError("Runtime did not verify the original input receipt.")

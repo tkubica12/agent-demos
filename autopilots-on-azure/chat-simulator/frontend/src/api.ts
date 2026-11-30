@@ -30,14 +30,18 @@ export type FileItem = {
 export type Mention = { userId: string; displayName: string };
 export type Reaction = { emoji: string; count: number; userIds: string[]; users: User[] };
 export type Message = {
-  id: string; snapshotRevision: number; conversationId: string; replyToId: string | null; text: string;
+  id: string; snapshotRevision: number; conversationId: string; replyToId: string | null;
+  threadId: string | null; text: string;
   textFormat: "markdown" | "plain" | "extendedmarkdown"; author: User; createdAt: string; updatedAt: string | null;
   deleted: boolean; mentions: Mention[]; attachments: FileItem[]; reactions: Reaction[];
   activityAttachments?: ActivityAttachment[];
   suggestedActions?: { actions: SuggestedAction[]; to?: string[] } | null;
 };
+/** Reply-chain root: explicit thread addressing, or any reply in a channel. Chat replyToId alone stays top-level. */
+export const threadRootOf = (message: Message, channel: boolean) =>
+  message.threadId ?? (channel ? message.replyToId : null);
 type SharedAuthConfig = {
-  channelId: string;
+  channelId: string; maxFileBytes?: number;
   agentChannel?: { clientId: string; serviceUrl: string; tenantId: string };
 };
 export type EntraAuthConfig = SharedAuthConfig & {
@@ -98,21 +102,37 @@ export class Api {
     }
   }
 
-  async upload(conversationId: string, file: File): Promise<FileItem> {
+  /** Uploads through XMLHttpRequest because fetch does not report upload progress. */
+  async upload(conversationId: string, file: File, onProgress?: (loaded: number, total: number) => void): Promise<FileItem> {
     const data = new FormData();
     data.append("file", file);
-    const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/files`, {
-      method: "POST", headers: { Authorization: `Bearer ${await this.getToken()}` }, body: data,
+    const token = await this.getToken();
+    const response = await new Promise<Response>((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", `/api/conversations/${encodeURIComponent(conversationId)}/files`);
+      request.setRequestHeader("Authorization", `Bearer ${token}`);
+      request.responseType = "blob";
+      request.upload.onprogress = (event) => onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
+      request.onload = () => resolve(new Response(request.response, {
+        status: request.status, headers: { "Content-Type": request.getResponseHeader("Content-Type") ?? "" },
+      }));
+      request.onerror = () => reject(new Error(`Uploading ${file.name} failed: the connection was interrupted.`));
+      request.onabort = () => reject(new Error(`Uploading ${file.name} was cancelled.`));
+      request.send(data);
     });
     return this.read<FileItem>(response);
   }
 
-  async download(file: FileItem): Promise<void> {
+  async fileBlob(file: FileItem): Promise<Blob> {
     const response = await fetch(`/api/files/${encodeURIComponent(file.id)}/content`, {
       headers: { Authorization: `Bearer ${await this.getToken()}` },
     });
     if (!response.ok) await this.read<never>(response);
-    const url = URL.createObjectURL(await response.blob());
+    return response.blob();
+  }
+
+  async download(file: FileItem): Promise<void> {
+    const url = URL.createObjectURL(await this.fileBlob(file));
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = file.name;

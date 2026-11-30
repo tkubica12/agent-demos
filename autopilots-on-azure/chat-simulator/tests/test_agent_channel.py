@@ -191,7 +191,7 @@ def test_public_agent_channel_discovery_preserves_spa_auth_and_excludes_credenti
             assert "testAuth" not in value
         assert value["authMode"] == "entra"
         assert set(value) == {
-            "authMode", "tenantId", "clientId", "scope", "redirectUri", "channelId", "agentChannel",
+            "authMode", "tenantId", "clientId", "scope", "redirectUri", "channelId", "agentChannel", "maxFileBytes",
         } | ({"testAuth"} if test_idp else set())
         assert set(value["agentChannel"]) == {"clientId", "serviceUrl", "tenantId"}
         assert private_value not in response.text
@@ -362,6 +362,7 @@ def test_installation_channel_thread_mentions_do_not_infer_targeted_private_deli
     assert activity["channelData"] == {
         "tenant": {"id": app.state.settings.tenant_id},
         "team": {"id": installed["team"]["id"]}, "channel": {"id": installed["team"]["channels"][0]["id"]},
+        "replyChain": {"id": root["id"]},
     }
     assert state["tokenScopes"] == [f"{AGENT_A}/.default"]
     new_channel = client.post(f"/api/teams/{installed['team']['id']}/channels",
@@ -969,7 +970,7 @@ def test_missing_channel_configuration_and_token_endpoint_failure_are_explicit(c
 def test_all_connector_operations_require_application_authentication(client, app, installed):
     ids = {"conversationId": installed["conversation"], "replyToId": installed["message"]["id"],
            "activityId": installed["message"]["id"], "attachmentId": installed["file"]["id"],
-           "reactionType": "like", "viewId": "original"}
+           "reactionType": "like", "viewId": "original", "replyChainId": installed["message"]["id"]}
     observed = set()
     for template, methods in app.openapi()["paths"].items():
         if not template.startswith("/v3/"):
@@ -980,7 +981,7 @@ def test_all_connector_operations_require_application_authentication(client, app
             response = client.request(method, template.format(**ids), json={})
             assert response.status_code == 401, (method, template, response.text)
             observed.add((method, template))
-    assert len(observed) == 11
+    assert len(observed) == 15
 
 
 def test_removed_or_disabled_agents_cannot_install_or_receive_historical_reactions(

@@ -364,7 +364,7 @@ async def process_background_retry(
     try:
         uploaded = await collaboration.upload_drive_item(
             item,
-            target.read_bytes(),
+            target,
             expected_etag,
         )
     except collaboration.SourceChangedError as exc:

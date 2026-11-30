@@ -38,6 +38,7 @@ WORKER_REFRESH_RETRY_SECONDS = 3
 WORKER_REFRESH_TRANSIENT_STATUS_CODES = {502, 503, 504}
 AGENT_MCP_PROXY_PORT = 18081
 M365_COLLABORATION_MCP_PORT = 18082
+SIMULATOR_CHAT_MCP_PORT = 18083
 PRIVATE_MCP_LOCAL_URL = f"http://127.0.0.1:{AGENT_MCP_PROXY_PORT}/servers/private-incidents"
 PUBLIC_SHIPMENTS_LOCAL_URL = f"http://127.0.0.1:{AGENT_MCP_PROXY_PORT}/servers/public-shipments"
 WORKIQ_MAIL_LOCAL_URL = f"http://127.0.0.1:{AGENT_MCP_PROXY_PORT}/servers/workiq-mail"
@@ -86,6 +87,8 @@ class AgentSandboxConfig:
     agent365_blueprint_client_id: str = ""
     agent365_agent_identity_client_id: str = ""
     agent365_agent_user_id: str = ""
+    simulator_service_url: str = ""
+    simulator_channel_client_id: str = ""
     managed_identity_client_id: str = ""
     runtime_image_reference: str = ""
     disk_image_id: str = ""
@@ -343,6 +346,17 @@ def agent_mcp_environment(config: AgentSandboxConfig) -> dict[str, str]:
         environment["M365_GRAPH_SCOPE"] = (
             "https://graph.microsoft.com/.default"
         )
+    if (
+        config.agent365_agent_identity_client_id
+        and config.simulator_service_url
+        and config.simulator_channel_client_id
+    ):
+        environment.update({
+            "SIMULATOR_SERVICE_URL": config.simulator_service_url.rstrip("/"),
+            "SIMULATOR_CHANNEL_CLIENT_ID": config.simulator_channel_client_id,
+            "SIMULATOR_CHAT_MCP_URL": f"http://127.0.0.1:{SIMULATOR_CHAT_MCP_PORT}/mcp",
+            "SIMULATOR_CHAT_MCP_PORT": str(SIMULATOR_CHAT_MCP_PORT),
+        })
     if config.private_incidents_mcp_url and config.private_incidents_mcp_scope:
         servers["private-incidents"] = {
             "upstreamUrl": config.private_incidents_mcp_url,
@@ -554,6 +568,8 @@ def hermes_sandbox_config(**overrides: Any) -> AgentSandboxConfig:
         agent365_blueprint_client_id=overrides.get("agent365_blueprint_client_id") or "",
         agent365_agent_identity_client_id=overrides.get("agent365_agent_identity_client_id") or "",
         agent365_agent_user_id=overrides.get("agent365_agent_user_id") or "",
+        simulator_service_url=overrides.get("simulator_service_url") or "",
+        simulator_channel_client_id=overrides.get("simulator_channel_client_id") or "",
         runtime_image_reference=overrides.get("runtime_image_reference") or "",
         managed_identity_client_id=overrides.get("managed_identity_client_id") or "",
         disk_image_id=overrides.get("disk_image_id") or "",
@@ -824,6 +840,10 @@ def config_from_environment(
         "agent365_blueprint_client_id": overrides.get("agent365_blueprint_client_id") or get_config("AGENT365_BLUEPRINT_CLIENT_ID", get_config("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTID")),
         "agent365_agent_identity_client_id": overrides.get("agent365_agent_identity_client_id") or get_config("AGENT365_AGENT_IDENTITY_CLIENT_ID"),
         "agent365_agent_user_id": overrides.get("agent365_agent_user_id") or get_config("AGENT365_AGENT_USER_ID"),
+        "simulator_service_url": overrides.get("simulator_service_url") or get_config("SIMULATOR_SERVICE_URL"),
+        "simulator_channel_client_id": (
+            overrides.get("simulator_channel_client_id") or get_config("SIMULATOR_CHANNEL_CLIENT_ID")
+        ),
         "user_scheduling_enabled": overrides.get("user_scheduling_enabled") if "user_scheduling_enabled" in overrides else get_config("USER_SCHEDULING_ENABLED").lower() in {"1", "true", "yes"},
         "scheduler_servicebus_namespace": overrides.get("scheduler_servicebus_namespace") or get_config("SCHEDULER_SERVICEBUS_NAMESPACE"),
         "scheduler_servicebus_queue": overrides.get("scheduler_servicebus_queue") or get_config("SCHEDULER_SERVICEBUS_QUEUE"),

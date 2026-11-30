@@ -230,8 +230,9 @@ def register_widget_routes(app, channel, session_dependency, current_user):
             arguments = {**body["arguments"], "__msteams__": {
                 field: payload[field] for field in ("mcpUrl", "correlationId") if field in payload
             }}
-            root = (message.reply_to_id or message.id) if conversation.kind == "channel" else None
-            activity = d.make_activity(session, channel.settings, conversation, user, db.new_id(), "", "plain", root)
+            root = d.action_root(conversation, message)
+            activity = d.make_activity(session, channel.settings, conversation, user, db.new_id(), "", "plain", root,
+                                       thread=root is not None)
             activity.update({"type": "invoke", "name": "htmlwidget/calltool", "replyToId": message.id,
                              "value": {"name": body["name"], "arguments": arguments},
                              "recipient": {"id": f"28:{agent.client_id}"}})

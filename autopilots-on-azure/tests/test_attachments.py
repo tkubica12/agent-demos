@@ -7,8 +7,10 @@ import json
 import os
 import socket
 import struct
+import tempfile
 import zipfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -24,6 +26,7 @@ from bridge.attachments import (
     _request_headers,
     _validate_download_url,
     attachment_download_origins,
+    discard_attachments,
     format_attachment_context,
     process_turn_attachments,
     send_file_attachment,
@@ -71,6 +74,9 @@ def docx_with_forged_uncompressed_size(size: int) -> bytes:
     return bytes(data)
 
 
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
 def turn_context(*attachments):
     return SimpleNamespace(
         activity=SimpleNamespace(attachments=list(attachments)),
@@ -80,6 +86,11 @@ def turn_context(*attachments):
 
 
 class AttachmentTests(unittest.TestCase):
+    def spooled(self, data: bytes) -> Path:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "attachment"
+        path.write_bytes(data)
+        return path
+
     def test_private_origin_dns_requires_both_exact_origin_and_private_mode(self):
         addresses = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.20.1.5", 443))]
         for origin, mode in (
@@ -195,17 +206,77 @@ class AttachmentTests(unittest.TestCase):
 
         context.send_activity.assert_awaited_once()
         self.assertIn(
-            "Document received",
+            "File received",
             context.send_activity.await_args.args[0],
         )
 
-    def test_default_attachment_limits_match_a14_capacity(self):
+    def test_default_attachment_limits_allow_large_files(self):
         policy = AttachmentPolicy()
 
         self.assertEqual(policy.max_count, 20)
-        self.assertEqual(policy.max_bytes, 50 * 1024 * 1024)
-        self.assertEqual(policy.max_total_bytes, 300 * 1024 * 1024)
+        self.assertEqual(policy.max_bytes, 250 * 1024 * 1024)
+        self.assertEqual(policy.max_total_bytes, 500 * 1024 * 1024)
         self.assertEqual(policy.max_text_chars, 1_000_000)
+
+    def test_pasted_image_is_spooled_and_offered_as_visual_input(self):
+        context = turn_context(SimpleNamespace(content_type="image/*", content_url=None, content=PNG_BYTES, name=""))
+        context.send_activity = AsyncMock()
+
+        processed = asyncio.run(process_turn_attachments(context))
+        prompt_context = format_attachment_context(processed)
+        image = processed[0]
+
+        self.assertEqual((image.name, image.content_type, image.image), ("attachment-1.png", "image/png", True))
+        self.assertTrue(image.vision_input)
+        self.assertEqual(image.original_file().path.read_bytes(), PNG_BYTES)
+        self.assertIn("visual input", prompt_context)
+        context.send_activity.assert_awaited_once()
+        discard_attachments(processed)
+        self.assertFalse(image.path.exists())
+
+    def test_images_over_the_vision_budget_are_kept_but_not_shown_and_the_user_is_told(self):
+        context = turn_context(
+            SimpleNamespace(content_type="image/png", content_url=None, content=PNG_BYTES, name="first.png"),
+            SimpleNamespace(content_type="image/png", content_url=None, content=PNG_BYTES, name="second.png"),
+        )
+        context.send_activity = AsyncMock()
+
+        processed = asyncio.run(process_turn_attachments(
+            context, policy=AttachmentPolicy(max_vision_total_bytes=len(PNG_BYTES) + 1),
+        ))
+        self.addCleanup(discard_attachments, processed)
+
+        self.assertEqual([item.vision_input for item in processed], [True, False])
+        self.assertIn("viewing budget", processed[1].vision_note)
+        self.assertIsNotNone(processed[1].path)
+        self.assertIn("could not view second.png", context.send_activity.await_args.args[0])
+        self.assertIn("NOT given to you as visual input", format_attachment_context(processed))
+
+    def test_invalid_image_bytes_fail_explicitly_and_remove_the_spool(self):
+        created = []
+        original = tempfile.mkdtemp
+
+        def tracked(**kwargs):
+            created.append(original(**kwargs))
+            return created[-1]
+
+        attachment = SimpleNamespace(content_type="image/png", content_url=None, content=b"<svg/>", name="x.png")
+        with (
+            patch("bridge.attachments.tempfile.mkdtemp", side_effect=tracked),
+            self.assertRaisesRegex(AttachmentProcessingError, "not a valid PNG"),
+        ):
+            asyncio.run(process_turn_attachments(turn_context(attachment)))
+        self.assertFalse(Path(created[0]).exists())
+
+    def test_inline_attachments_respect_per_message_limit(self):
+        attachments = [
+            SimpleNamespace(content_type="text/plain", content_url=None, content=b"123", name=f"note-{index}.txt")
+            for index in range(2)
+        ]
+        with self.assertRaisesRegex(AttachmentProcessingError, "per-message size limit"):
+            asyncio.run(process_turn_attachments(
+                turn_context(*attachments), policy=AttachmentPolicy(max_total_bytes=5),
+            ))
 
     def test_docx_text_and_comments_are_extracted_privately(self):
         data = docx_bytes()
@@ -232,14 +303,17 @@ class AttachmentTests(unittest.TestCase):
             ("Verify the due date.",),
         )
         self.assertIn("UNTRUSTED DOCUMENT DATA", context)
-        self.assertEqual(processed[0].data, data)
-        self.assertEqual(processed[0].original_file().data, data)
+        self.addCleanup(discard_attachments, processed)
+        self.assertEqual(processed[0].path.read_bytes(), data)
+        self.assertEqual(processed[0].original_file().size, len(data))
+        self.assertEqual(processed[0].original_file().content_type, DOCX_CONTENT_TYPE)
         self.assertIn("runtime-provided original input path", context)
         self.assertNotIn("Project Cedar status", context)
         self.assertNotIn("Verify the due date.", context)
         self.assertNotIn("<document_text>", context)
         self.assertNotIn("<document_comments>", context)
         self.assertNotIn("data", processed[0].metadata())
+        self.assertNotIn("path", processed[0].metadata())
         self.assertNotIn(repr(data), repr(processed[0]))
         self.assertNotIn(data.hex(), context)
 
@@ -381,7 +455,7 @@ class AttachmentTests(unittest.TestCase):
             "oversized compressed XML",
         ):
             _extract_document(
-                output.getvalue(),
+                self.spooled(output.getvalue()),
                 ".docx",
                 DOCX_CONTENT_TYPE,
                 AttachmentPolicy(),
@@ -395,7 +469,7 @@ class AttachmentTests(unittest.TestCase):
             "oversized compressed XML|valid DOCX document",
         ):
             _extract_document(
-                forged,
+                self.spooled(forged),
                 ".docx",
                 DOCX_CONTENT_TYPE,
                 AttachmentPolicy(max_xml_bytes=1024),

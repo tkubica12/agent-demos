@@ -63,7 +63,8 @@ proxy can reach it.
 ## Validate before deployment
 
 Before work likely to exceed one minute, send one concise progress message to
-the invoking user through Work IQ Teams: state that the app is being built,
+the invoking user through Work IQ Teams, or `simulator-chat.send_message` to the
+current conversation when the Agent Chat Simulator is the chat channel: state that the app is being built,
 tested, and deployed, and that a final link will follow. Send at most two later
 milestone updates and no more than one per minute. Never expose code, tool
 arguments, credentials, or chain-of-thought in progress updates.

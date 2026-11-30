@@ -1,4 +1,4 @@
-import { Children, type ReactNode } from "react";
+import { Children, useEffect, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DocumentText24Filled, ArrowDownload20Regular, Copy20Regular, MoreHorizontal20Regular, Share20Regular } from "@fluentui/react-icons";
@@ -7,6 +7,7 @@ import { emojiText } from "./emoji";
 import type { Api, FileItem, Message } from "./api";
 import { HtmlWidgetView } from "./HtmlWidgetView";
 import { widgetParts } from "./widget-policy";
+import { previewableImage } from "./attachments";
 
 const inlineEmoji = (children: ReactNode) => Children.map(children, (child) =>
   typeof child === "string" ? emojiText(child) : child);
@@ -47,8 +48,9 @@ function FileGlyph({ file }: { file: FileItem }) {
   return <span className="file-glyph" aria-hidden="true"><DocumentText24Filled /><span>{extension}</span></span>;
 }
 
-export function FileCard({ file, onDownload, onCopyLink }: {
+export function FileCard({ file, onDownload, onCopyLink, loadPreview }: {
   file: FileItem; onDownload: (file: FileItem) => void; onCopyLink: () => void;
+  loadPreview?: (file: FileItem) => Promise<Blob>;
 }) {
   return <div className="file-card" data-testid="file-card">
     <div className="file-card-heading">
@@ -65,7 +67,24 @@ export function FileCard({ file, onDownload, onCopyLink }: {
       </Menu>
     </div>
     <button className="file-card-preview" aria-label={`Download attachment ${file.name}`} onClick={() => onDownload(file)}>
-      <FileGlyph file={file} />
+      {loadPreview && previewableImage(file) ? <ImagePreview file={file} load={loadPreview} /> : <FileGlyph file={file} />}
     </button>
   </div>;
+}
+
+function ImagePreview({ file, load }: { file: FileItem; load: (file: FileItem) => Promise<Blob> }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    load(file).then((blob) => {
+      if (!active) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [file.id]);
+  if (url) return <img className="file-card-image" data-testid="file-card-image" src={url} alt={file.name} />;
+  return <span title={failed ? "Preview unavailable" : "Loading preview…"}><FileGlyph file={file} /></span>;
 }

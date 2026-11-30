@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -18,25 +19,53 @@ INTERACTION_END = "</ADAPTIVE_CARD_REQUEST>"
 ACTION_TOKEN_FIELD = "interactionActionToken"
 ACTION_CHOICE_FIELD = "interactionChoice"
 CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive"
-MAX_REQUEST_BYTES = 16_384
+MAX_REQUEST_BYTES = 262_144
+MAX_CARD_MESSAGE_BYTES = 26_000
+SHORTENED_NOTE = "Some content was shortened to fit the Teams card limits."
+ELLIPSIS = "\u2026"
+LIMITS = {
+    "title": 120,
+    "summary": 2_000,
+    "sections": 8,
+    "section heading": 100,
+    "section text": 2_000,
+    "facts": 20,
+    "fact label": 60,
+    "fact value": 400,
+    "status label": 160,
+    "table columns": 6,
+    "table column": 60,
+    "table rows": 25,
+    "table cell": 300,
+    "choices": 6,
+    "choice label": 60,
+}
 IDENTIFIER_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 LOCALE_PATTERN = re.compile(
     r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"
 )
 
 
+def _shorten(text: str, maximum: int) -> str:
+    if len(text) <= maximum:
+        return text
+    return text[: maximum - 1].rstrip() + ELLIPSIS
+
+
 def _bounded_text(
     value: object,
     *,
     field: str,
-    maximum: int,
+    shortened: list[str],
     required: bool = False,
 ) -> str:
     text = str(value or "").strip()
     if required and not text:
         raise ValueError(f"{field} is required.")
+    maximum = LIMITS[field]
     if len(text) > maximum:
-        raise ValueError(f"{field} exceeds {maximum} characters.")
+        shortened.append(field)
+        return _shorten(text, maximum)
     return text
 
 
@@ -44,14 +73,16 @@ def _bounded_list(
     value: object,
     *,
     field: str,
-    maximum: int,
+    shortened: list[str],
 ) -> list[Any]:
     if value is None:
         return []
     if not isinstance(value, list):
         raise ValueError(f"{field} must be an array.")
+    maximum = LIMITS[field]
     if len(value) > maximum:
-        raise ValueError(f"{field} exceeds {maximum} items.")
+        shortened.append(field)
+        return value[:maximum]
     return value
 
 
@@ -61,36 +92,32 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
     kind = str(value.get("kind") or "").strip().lower()
     if kind not in {"display", "choice", "confirm"}:
         raise ValueError("kind must be display, choice, or confirm.")
+    shortened: list[str] = []
+    locale = str(value.get("locale") or "en-US").strip()
     spec: dict[str, Any] = {
         "kind": kind,
         "title": _bounded_text(
             value.get("title"),
             field="title",
-            maximum=80,
+            shortened=shortened,
             required=True,
         ),
         "summary": _bounded_text(
             value.get("summary"),
             field="summary",
-            maximum=800,
+            shortened=shortened,
         ),
-        "locale": _bounded_text(
-            value.get("locale") or "en-US",
-            field="locale",
-            maximum=20,
-        ),
+        "locale": locale if len(locale) <= 20 and LOCALE_PATTERN.fullmatch(locale) else "en-US",
         "sections": [],
         "facts": [],
         "table": None,
         "status": None,
         "choices": [],
     }
-    if not LOCALE_PATTERN.fullmatch(spec["locale"]):
-        raise ValueError("locale must be a BCP-47 language tag.")
     for section in _bounded_list(
         value.get("sections"),
         field="sections",
-        maximum=5,
+        shortened=shortened,
     ):
         if not isinstance(section, dict):
             raise ValueError("Each section must be an object.")
@@ -99,12 +126,12 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
                 "heading": _bounded_text(
                     section.get("heading"),
                     field="section heading",
-                    maximum=60,
+                    shortened=shortened,
                 ),
                 "text": _bounded_text(
                     section.get("text"),
                     field="section text",
-                    maximum=800,
+                    shortened=shortened,
                     required=True,
                 ),
             }
@@ -112,7 +139,7 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
     for fact in _bounded_list(
         value.get("facts"),
         field="facts",
-        maximum=10,
+        shortened=shortened,
     ):
         if not isinstance(fact, dict):
             raise ValueError("Each fact must be an object.")
@@ -121,13 +148,13 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
                 "label": _bounded_text(
                     fact.get("label"),
                     field="fact label",
-                    maximum=40,
+                    shortened=shortened,
                     required=True,
                 ),
                 "value": _bounded_text(
                     fact.get("value"),
                     field="fact value",
-                    maximum=160,
+                    shortened=shortened,
                     required=True,
                 ),
             }
@@ -137,18 +164,14 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
         if not isinstance(status, dict):
             raise ValueError("status must be an object.")
         tone = str(status.get("tone") or "neutral").strip().lower()
-        if tone not in {"neutral", "good", "warning", "attention"}:
-            raise ValueError(
-                "status tone must be neutral, good, warning, or attention."
-            )
         spec["status"] = {
             "label": _bounded_text(
                 status.get("label"),
                 field="status label",
-                maximum=100,
+                shortened=shortened,
                 required=True,
             ),
-            "tone": tone,
+            "tone": tone if tone in {"neutral", "good", "warning", "attention"} else "neutral",
         }
     table = value.get("table")
     if table is not None:
@@ -158,13 +181,13 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
             _bounded_text(
                 item,
                 field="table column",
-                maximum=40,
+                shortened=shortened,
                 required=True,
             )
             for item in _bounded_list(
                 table.get("columns"),
                 field="table columns",
-                maximum=5,
+                shortened=shortened,
             )
         ]
         if not columns:
@@ -173,27 +196,28 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
         for row in _bounded_list(
             table.get("rows"),
             field="table rows",
-            maximum=10,
+            shortened=shortened,
         ):
-            if not isinstance(row, list) or len(row) != len(columns):
-                raise ValueError(
-                    "Each table row must match the column count."
-                )
+            if not isinstance(row, list):
+                raise ValueError("Each table row must be an array.")
+            if len(row) > len(columns):
+                shortened.append("table row")
+            cells = [*row[: len(columns)], *([""] * (len(columns) - len(row)))]
             rows.append(
                 [
                     _bounded_text(
                         cell,
                         field="table cell",
-                        maximum=100,
+                        shortened=shortened,
                     )
-                    for cell in row
+                    for cell in cells
                 ]
             )
         spec["table"] = {"columns": columns, "rows": rows}
     for choice in _bounded_list(
         value.get("choices"),
         field="choices",
-        maximum=5,
+        shortened=shortened,
     ):
         if not isinstance(choice, dict):
             raise ValueError("Each choice must be an object.")
@@ -206,7 +230,7 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
                 "label": _bounded_text(
                     choice.get("label"),
                     field="choice label",
-                    maximum=40,
+                    shortened=shortened,
                     required=True,
                 ),
             }
@@ -230,42 +254,111 @@ def validate_interaction_spec(value: object) -> dict[str, Any]:
         raise ValueError("Interactive cards require at least two choices.")
     if kind == "display" and spec["choices"]:
         raise ValueError("Display cards cannot contain choices.")
+    if len({choice["id"] for choice in spec["choices"]}) != len(spec["choices"]):
+        raise ValueError("Choice ids must be unique.")
+    spec["shortened"] = bool(shortened)
     return spec
+
+
+def _plain(value: object) -> str:
+    if isinstance(value, (dict, list)):
+        return ""
+    return str(value or "").strip()
+
+
+def interaction_text(value: object) -> str:
+    if not isinstance(value, dict):
+        return ""
+    lines: list[str] = []
+    if title := _plain(value.get("title")):
+        lines.append(f"**{title}**")
+    if summary := _plain(value.get("summary")):
+        lines.append(summary)
+    status = value.get("status")
+    if isinstance(status, dict) and (label := _plain(status.get("label"))):
+        lines.append(f"Status: {label}")
+    for section in value.get("sections") or []:
+        if not isinstance(section, dict):
+            continue
+        if heading := _plain(section.get("heading")):
+            lines.append(f"**{heading}**")
+        if text := _plain(section.get("text")):
+            lines.append(text)
+    for fact in value.get("facts") or []:
+        if isinstance(fact, dict):
+            lines.append(f"- {_plain(fact.get('label'))}: {_plain(fact.get('value'))}")
+    table = value.get("table")
+    if isinstance(table, dict):
+        columns = table.get("columns") if isinstance(table.get("columns"), list) else []
+        if columns:
+            lines.append(" | ".join(_plain(item) for item in columns))
+        for row in table.get("rows") or []:
+            if isinstance(row, list):
+                lines.append(" | ".join(_plain(item) for item in row))
+    labels = [
+        _plain(choice.get("label"))
+        for choice in value.get("choices") or []
+        if isinstance(choice, dict) and _plain(choice.get("label"))
+    ]
+    if labels:
+        lines.append("Reply with one of: " + "; ".join(labels) + ".")
+    return "\n\n".join(line for line in lines if line.strip())
+
+
+def _join_text(*parts: str) -> str:
+    return "\n\n".join(part.strip() for part in parts if part and part.strip())
+
+
+def _block_text(raw: str) -> str:
+    try:
+        return interaction_text(json.loads(raw))
+    except json.JSONDecodeError:
+        return ""
 
 
 def extract_interaction_request(
     response: str,
+    *,
+    issues: list[str] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
+    issues = issues if issues is not None else []
     starts = response.count(INTERACTION_START)
     ends = response.count(INTERACTION_END)
     if starts == 0 and ends == 0:
         return response, None
     if starts != 1 or ends != 1:
+        issues.append("Adaptive Card request markers are unbalanced or repeated.")
         visible = re.sub(
             re.escape(INTERACTION_START)
-            + r".*?"
+            + r"(.*?)"
             + re.escape(INTERACTION_END),
-            "",
+            lambda match: "\n\n" + _block_text(match.group(1)) + "\n\n",
             response,
             flags=re.DOTALL,
         )
         if INTERACTION_START in visible:
             visible = visible.split(INTERACTION_START, 1)[0]
         visible = visible.replace(INTERACTION_END, "")
-        return visible.strip(), None
+        return re.sub(r"\n{3,}", "\n\n", visible).strip(), None
     start = response.index(INTERACTION_START)
     end = response.index(INTERACTION_END, start)
     raw = response[start + len(INTERACTION_START) : end].strip()
-    if len(raw.encode("utf-8")) > MAX_REQUEST_BYTES:
-        raise ValueError("Adaptive Card request is too large.")
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("Adaptive Card request is invalid JSON.") from exc
     visible = (
         response[:start] + response[end + len(INTERACTION_END) :]
     ).strip()
-    return visible, validate_interaction_spec(payload)
+    if len(raw.encode("utf-8")) > MAX_REQUEST_BYTES:
+        issues.append("Adaptive Card request is too large.")
+        return _join_text(visible, "(A card was omitted because it was too large to display.)"), None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        issues.append("Adaptive Card request is invalid JSON.")
+        return _join_text(visible, raw), None
+    try:
+        return visible, validate_interaction_spec(payload)
+    except ValueError as exc:
+        issues.append(str(exc))
+        return _join_text(visible, interaction_text(payload)), None
 
 
 def _cipher(secret: str | None = None) -> Fernet:
@@ -384,15 +477,7 @@ def _text_block(
     return block
 
 
-def render_card(
-    spec: dict[str, Any],
-    *,
-    session_key: str,
-    user_id: str,
-    conversation_id: str,
-    expires_at_unix: float | None = None,
-) -> tuple[Activity, str]:
-    interaction_id = uuid.uuid4().hex
+def _card_body(spec: dict[str, Any]) -> list[dict[str, Any]]:
     body = [
         _text_block(
             spec["title"],
@@ -467,16 +552,68 @@ def render_card(
                     "separator": True,
                 }
             )
-    card: dict[str, Any] = {
-        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-        "type": "AdaptiveCard",
-        "version": "1.4",
-        "lang": spec["locale"],
-        "body": body,
-    }
+    if spec.get("shortened"):
+        note = _text_block(SHORTENED_NOTE, size="Small")
+        note["isSubtle"] = True
+        note["spacing"] = "Medium"
+        body.append(note)
+    return body
+
+
+def _reduce_spec(spec: dict[str, Any]) -> bool:
+    table = spec["table"]
+    if table and len(table["rows"]) > 1:
+        table["rows"].pop()
+        return True
+    if len(spec["facts"]) > 1:
+        spec["facts"].pop()
+        return True
+    if len(spec["sections"]) > 1:
+        spec["sections"].pop()
+        return True
+    texts: list[tuple[int, Any, Any]] = [
+        (len(spec["summary"]), spec, "summary"),
+        *((len(item["text"]), item, "text") for item in spec["sections"]),
+        *((len(item["value"]), item, "value") for item in spec["facts"]),
+        *(
+            (len(cell), row, index)
+            for row in (table["rows"] if table else [])
+            for index, cell in enumerate(row)
+        ),
+    ]
+    length, container, key = max(texts, key=lambda item: item[0], default=(0, None, None))
+    if length > 120:
+        container[key] = _shorten(container[key], length // 2)
+        return True
+    if table:
+        spec["table"] = None
+        return True
+    if spec["facts"]:
+        spec["facts"] = []
+        return True
+    if spec["sections"]:
+        spec["sections"] = []
+        return True
+    if spec["summary"]:
+        spec["summary"] = ""
+        return True
+    return False
+
+
+def render_card(
+    spec: dict[str, Any],
+    *,
+    session_key: str,
+    user_id: str,
+    conversation_id: str,
+    expires_at_unix: float | None = None,
+    text: str | None = None,
+) -> tuple[Activity, str]:
+    interaction_id = uuid.uuid4().hex
+    spec = copy.deepcopy(spec)
+    actions: list[dict[str, Any]] = []
     if spec["choices"]:
         expiry = expires_at_unix or (time.time() + 15 * 60)
-        card["actions"] = []
         for choice in spec["choices"]:
             token = create_interaction_token(
                 interaction_id=interaction_id,
@@ -490,7 +627,7 @@ def render_card(
                 ACTION_TOKEN_FIELD: token,
                 ACTION_CHOICE_FIELD: choice["id"],
             }
-            card["actions"].append(
+            actions.append(
                 {
                     "type": "Action.Execute",
                     "title": choice["label"],
@@ -503,10 +640,26 @@ def render_card(
                     },
                 }
             )
-    fallback = spec["summary"] or spec["title"]
+    activity_text = text or spec["summary"] or spec["title"]
+    budget = MAX_CARD_MESSAGE_BYTES - len(activity_text.encode("utf-8"))
+    while True:
+        card: dict[str, Any] = {
+            "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+            "type": "AdaptiveCard",
+            "version": "1.4",
+            "lang": spec["locale"],
+            "body": _card_body(spec),
+        }
+        if actions:
+            card["actions"] = actions
+        if len(json.dumps(card, ensure_ascii=False).encode("utf-8")) <= budget:
+            break
+        if not _reduce_spec(spec):
+            raise ValueError("Adaptive Card exceeds the Teams message size limit.")
+        spec["shortened"] = True
     activity = Activity(
         type="message",
-        text=fallback,
+        text=activity_text,
         attachments=[
             Attachment(
                 contentType=CARD_CONTENT_TYPE,

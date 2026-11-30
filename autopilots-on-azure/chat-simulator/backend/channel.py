@@ -20,7 +20,7 @@ from .config import validate_transport_url
 
 
 ADAPTIVE_CARD = "application/vnd.microsoft.card.adaptive"
-FILE_DOWNLOAD = "application/vnd.microsoft.teams.file.download.info"
+FILE_DOWNLOAD = d.FILE_DOWNLOAD
 # Rejections arrive within a second; a silent agent past this is running its turn.
 ACCEPT_TIMEOUT = httpx.Timeout(15, read=5)
 REACTIONS = {
@@ -70,12 +70,14 @@ def require_agent(session, agent_id, enabled=False):
 
 
 def resolve_conversation(session, conversation_id, user_id):
-    base, separator, root_id = conversation_id.partition(";messageid=")
+    base, separator, root_id = conversation_id.partition(d.THREAD_MARKER)
     conversation = d.require_conversation(session, base, user_id)
     if separator:
+        if conversation.kind == "personal":
+            raise d.TeamsError(400, "BadArgument", "Reply chains is not allowed in this thread type.")
         root = d.require_message(session, root_id, user_id)
-        if conversation.kind != "channel" or root.conversation_id != base or root.reply_to_id:
-            raise HTTPException(422, "Invalid channel thread identity")
+        if root.conversation_id != base or d.thread_root(root):
+            raise HTTPException(422, "Invalid reply-chain identity")
     return conversation, root_id or None
 
 
@@ -265,9 +267,15 @@ class AgentChannel:
                     entity["mentioned"] = account(mentioned, session)
         value["conversation"]["isGroup"] = conversation.kind != "personal"
         # Roots establish a Teams channel thread too, not only subsequent replies.
-        if conversation.kind == "channel" and ";messageid=" not in value["conversation"]["id"]:
+        if conversation.kind == "channel" and d.THREAD_MARKER not in value["conversation"]["id"]:
             if value["type"] in {"message", "invoke", "messageReaction"}:
-                value["conversation"]["id"] += f";messageid={value.get('replyToId') or value['id']}"
+                value["conversation"]["id"] += f"{d.THREAD_MARKER}{value.get('replyToId') or value['id']}"
+        _, _, root = value["conversation"]["id"].partition(d.THREAD_MARKER)
+        channel_data = value.setdefault("channelData", {})
+        if root or (value["type"] == "message" and conversation.kind != "personal"):
+            channel_data["replyChain"] = {"id": root or value["id"]}
+        if conversation.kind == "groupChat":
+            channel_data["chat"] = {"id": conversation.id}
         return d.validated_activity(value)
 
     def queue(self, session, conversation, author, activity, agents=None):
@@ -460,6 +468,8 @@ class AgentChannel:
         # The reaction targets the message ID while the conversation targets its root thread.
         activity["conversation"]["id"] = conversation.id
         if conversation.kind == "channel":
-            activity["conversation"]["id"] += f";messageid={message.reply_to_id or message.id}"
+            activity["conversation"]["id"] += f"{d.THREAD_MARKER}{d.thread_root(message) or message.id}"
+        elif d.thread_root(message):
+            activity["conversation"]["id"] += f"{d.THREAD_MARKER}{d.thread_root(message)}"
         ids = self.queue(session, conversation, author, activity, [agent])
         await self.flush(session, ids, message.id)

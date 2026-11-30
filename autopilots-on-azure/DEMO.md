@@ -221,6 +221,15 @@ Return the chat and message identifiers only after both operations succeed.
 
 Confirm the message in the intended chat. This sends a real Teams message.
 
+When the Agent Chat Simulator is the Agent 365 chat (`[shared_chat]`), Hermes uses the simulator-chat tools instead:
+
+```text
+Find <recipient display name> in the chat directory, start or reuse a one-to-one chat with them,
+and send this exact harmless test message: "Autopilot validation <unique marker>".
+```
+
+Sign in to the simulator as the recipient, confirm the message, and reply. The reply reaches Hermes with the proactive message in context. In a group chat, reply to a message in a thread: Hermes answers in that thread with a separate thread session.
+
 To validate attachment handling, attach a small DOCX containing recognizable text and a comment:
 
 ```text

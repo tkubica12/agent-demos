@@ -38,8 +38,9 @@ class Settings:
         default_factory=lambda: f"sqlite:///{(ROOT / 'data' / 'simulator.db').as_posix()}"
     )
     storage_path: Path = field(default_factory=lambda: ROOT / "data" / "files")
+    file_storage_path: Path | None = None
     allowed_origins: tuple[str, ...] = ("http://localhost:5173",)
-    max_file_bytes: int = 25 * 1024 * 1024
+    max_file_bytes: int = 250 * 1024 * 1024
     channel_client_id: str = ""
     channel_client_secret: str = field(default="", repr=False)
     channel_managed_identity_client_id: str = ""
@@ -50,6 +51,8 @@ class Settings:
             raise ValueError("TSIM_AUTH_MODE must be entra or demo")
         if self.environment.lower() not in {"development", "production"}:
             raise ValueError("ENV must be development or production")
+        if type(self.max_file_bytes) is not int or self.max_file_bytes < 1:
+            raise ValueError("TSIM_MAX_FILE_BYTES must be a positive number of bytes")
         if self.auth_mode == "demo":
             if self.test_idp or self.channel_client_secret or self.channel_managed_identity_client_id:
                 raise ValueError("Demo mode must not use a test IdP or Entra channel credentials")
@@ -116,6 +119,11 @@ class Settings:
                 raise ValueError("Managed identity requires a channel client ID and no client secret")
 
     @property
+    def files_root(self):
+        """Directory for new uploads; storage_path stays the read fallback for files written before a move."""
+        return self.file_storage_path or self.storage_path
+
+    @property
     def issuer(self):
         return f"https://login.microsoftonline.com/{self.tenant_id}/v2.0"
 
@@ -152,10 +160,17 @@ class Settings:
             "channel_managed_identity_client_id": os.getenv("TSIM_CHANNEL_MANAGED_IDENTITY_CLIENT_ID", ""),
             "service_url": os.getenv("TSIM_SERVICE_URL", cls.service_url).rstrip("/"),
         }
+        if os.getenv("TSIM_MAX_FILE_BYTES"):
+            try:
+                values["max_file_bytes"] = int(os.environ["TSIM_MAX_FILE_BYTES"])
+            except ValueError:
+                raise ValueError("TSIM_MAX_FILE_BYTES must be a positive number of bytes") from None
         if os.getenv("TSIM_DATABASE_URL"):
             values["database_url"] = os.environ["TSIM_DATABASE_URL"]
         if os.getenv("TSIM_STORAGE_PATH"):
             values["storage_path"] = Path(os.environ["TSIM_STORAGE_PATH"]).resolve()
+        if os.getenv("TSIM_FILE_STORAGE_PATH"):
+            values["file_storage_path"] = Path(os.environ["TSIM_FILE_STORAGE_PATH"]).resolve()
         if os.getenv("TSIM_ALLOWED_ORIGINS"):
             values["allowed_origins"] = tuple(
                 o.strip().rstrip("/") for o in os.environ["TSIM_ALLOWED_ORIGINS"].split(",") if o.strip()

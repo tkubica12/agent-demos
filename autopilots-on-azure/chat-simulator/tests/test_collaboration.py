@@ -64,7 +64,7 @@ def test_every_openapi_resource_id_method_is_outsider_tested(idor_client, idor_a
         "emoji": quote("👍", safe=""),
         "agentId": agent["id"], "deliveryId": delivery_id, "activityId": resources["message"]["id"],
         "replyToId": resources["message"]["id"], "reactionType": "like",
-        "attachmentId": resources["file"]["id"], "viewId": "original",
+        "attachmentId": resources["file"]["id"], "viewId": "original", "replyChainId": resources["message"]["id"],
         "message_id": resources["message"]["id"], "index": 0, "capability": "invalid-frame-capability",
     }
     cases = {
@@ -109,6 +109,10 @@ def test_every_openapi_resource_id_method_is_outsider_tested(idor_client, idor_a
         ("post", "/v3/conversations/{conversationId}/activities/{replyToId}"): {
             "headers": agent_headers, "json": {"type": "message", "text": "Forbidden"},
         },
+        ("post", "/v3/conversations/{conversationId}/replyChains/{replyChainId}"): {
+            "headers": agent_headers, "json": {"type": "message", "text": "Forbidden"},
+        },
+        ("get", "/v3/conversations/{conversationId}/messages"): {"headers": agent_headers},
         ("put", "/v3/conversations/{conversationId}/activities/{activityId}"): {
             "headers": agent_headers, "json": {"type": "message", "text": "Stolen"},
         },

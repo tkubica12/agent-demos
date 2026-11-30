@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import hashlib
-import io
 import ipaddress
 import os
 import re
+import shutil
 import socket
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urljoin, urlparse, urlunparse
 from xml.etree import ElementTree
@@ -19,7 +21,7 @@ import aiohttp
 from microsoft_agents.activity import Activity, Attachment
 from microsoft_agents.hosting.core import TurnContext
 from bridge.generated_files import (
-    GeneratedAttachment, MAX_INPUT_BYTES, MAX_INPUT_COUNT, MAX_INPUT_TOTAL_BYTES,
+    InputFile, MAX_INPUT_BYTES, MAX_INPUT_COUNT, MAX_INPUT_TOTAL_BYTES,
 )
 
 
@@ -32,6 +34,13 @@ SUPPORTED_CONTENT_TYPES = {
     "text/plain",
 }
 SUPPORTED_EXTENSIONS = {".docx", ".txt"}
+IMAGE_SUFFIXES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 IGNORED_CONTENT_TYPE_PREFIXES = (
     "text/html",
     "application/vnd.microsoft.card.",
@@ -80,19 +89,22 @@ class AttachmentPolicy:
     max_total_bytes: int = MAX_INPUT_TOTAL_BYTES
     max_text_chars: int = 1_000_000
     max_xml_bytes: int = 5 * 1024 * 1024
-    timeout_seconds: int = 60
+    timeout_seconds: int = 600
+    max_vision_images: int = 10
+    max_vision_image_bytes: int = 5 * 1024 * 1024
+    max_vision_total_bytes: int = 6 * 1024 * 1024
 
     @classmethod
     def from_environment(cls) -> "AttachmentPolicy":
         return cls(
-            max_count=int(os.getenv("ATTACHMENT_MAX_COUNT", "20")),
+            max_count=int(os.getenv("ATTACHMENT_MAX_COUNT", str(MAX_INPUT_COUNT))),
             max_bytes=int(
-                os.getenv("ATTACHMENT_MAX_BYTES", str(50 * 1024 * 1024))
+                os.getenv("ATTACHMENT_MAX_BYTES", str(MAX_INPUT_BYTES))
             ),
             max_total_bytes=int(
                 os.getenv(
                     "ATTACHMENT_MAX_TOTAL_BYTES",
-                    str(300 * 1024 * 1024),
+                    str(MAX_INPUT_TOTAL_BYTES),
                 )
             ),
             max_text_chars=int(
@@ -105,7 +117,7 @@ class AttachmentPolicy:
                 )
             ),
             timeout_seconds=int(
-                os.getenv("ATTACHMENT_TIMEOUT_SECONDS", "60")
+                os.getenv("ATTACHMENT_TIMEOUT_SECONDS", "600")
             ),
         )
 
@@ -121,14 +133,18 @@ class ProcessedAttachment:
     sharing_url: str
     text: str
     comments: tuple[str, ...]
-    data: bytes = field(default=b"", repr=False)
+    path: Path | None = field(default=None, repr=False)
+    image: bool = False
+    vision_note: str = ""
 
-    def original_file(self) -> GeneratedAttachment:
-        content_type = (
-            DOCX_CONTENT_TYPE if self.name.lower().endswith(".docx") or self.content_type == DOCX_CONTENT_TYPE
-            else "text/plain"
-        )
-        return GeneratedAttachment(self.name, content_type, self.data)
+    @property
+    def vision_input(self) -> bool:
+        return self.image and self.path is not None and not self.vision_note
+
+    def original_file(self) -> InputFile:
+        if self.path is None:
+            raise AttachmentProcessingError(f"Attachment '{self.name}' was not downloaded.")
+        return InputFile(self.name, self.content_type, self.path, self.size, self.sha256)
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -141,8 +157,21 @@ class ProcessedAttachment:
             "sharingUrl": self.sharing_url,
             "extractedTextLength": len(self.text),
             "commentCount": len(self.comments),
+            "image": self.image,
+            "visionInput": self.vision_input,
             "source": "teams",
         }
+
+
+def discard_attachments(attachments: list[ProcessedAttachment]) -> None:
+    """Delete the gateway-local spool files of processed attachments."""
+    for directory in {item.path.parent for item in attachments if item.path is not None}:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _size_label(value: int) -> str:
+    mebibytes = value / (1024 * 1024)
+    return f"{mebibytes:g} MiB" if mebibytes >= 1 else f"{value} bytes"
 
 
 def _field(value: Any, name: str, default: Any = None) -> Any:
@@ -478,11 +507,14 @@ async def send_file_attachment(
 async def _download(
     url: str,
     *,
+    destination: Path,
     authorization_url: str,
     headers: dict[str, str],
     policy: AttachmentPolicy,
+    max_bytes: int,
+    too_large: str,
     client_factory: Callable[..., aiohttp.ClientSession],
-) -> tuple[bytes, str]:
+) -> tuple[int, str, str]:
     current_url = _validate_download_url(url)
     authorized_origin_url = authorization_url
     resolver = _PinnedResolver()
@@ -523,21 +555,20 @@ async def _download(
                 content_length = int(
                     response.headers.get("Content-Length") or "0"
                 )
-                if content_length > policy.max_bytes:
-                    raise AttachmentProcessingError(
-                        "Attachment exceeds the per-file size limit."
-                    )
-                chunks: list[bytes] = []
+                if content_length > max_bytes:
+                    raise AttachmentProcessingError(too_large)
+                digest = hashlib.sha256()
                 size = 0
-                async for chunk in response.content.iter_chunked(64 * 1024):
-                    size += len(chunk)
-                    if size > policy.max_bytes:
-                        raise AttachmentProcessingError(
-                            "Attachment exceeds the per-file size limit."
-                        )
-                    chunks.append(chunk)
+                with destination.open("wb") as stream:
+                    async for chunk in response.content.iter_chunked(1024 * 1024):
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise AttachmentProcessingError(too_large)
+                        digest.update(chunk)
+                        stream.write(chunk)
                 return (
-                    b"".join(chunks),
+                    size,
+                    digest.hexdigest(),
                     _content_type(
                         response.headers.get(
                             "Content-Type",
@@ -621,28 +652,68 @@ def _read_bounded_zip_entry(
     return bytes(data)
 
 
-def _extract_document(
+def _write_inline(
+    destination: Path,
     data: bytes,
+    *,
+    max_bytes: int,
+    too_large: str,
+) -> tuple[int, str]:
+    if len(data) > max_bytes:
+        raise AttachmentProcessingError(too_large)
+    destination.write_bytes(data)
+    return len(data), hashlib.sha256(data).hexdigest()
+
+
+def _image_type(path: Path) -> str:
+    with path.open("rb") as stream:
+        header = stream.read(16)
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if header[:6] in {b"GIF87a", b"GIF89a"}:
+        return "image/gif"
+    if header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _utf8_text(path: Path, max_chars: int) -> str:
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    parts: list[str] = []
+    length = 0
+    try:
+        with path.open("rb") as stream:
+            while True:
+                chunk = stream.read(1024 * 1024)
+                text = decoder.decode(chunk, final=not chunk)
+                if length < max_chars and text:
+                    parts.append(text[: max_chars - length])
+                    length += len(parts[-1])
+                if not chunk:
+                    break
+    except UnicodeDecodeError as exc:
+        raise AttachmentProcessingError(
+            "Text attachment must use UTF-8."
+        ) from exc
+    return "".join(parts)
+
+
+def _extract_document(
+    path: Path,
     extension: str,
     content_type: str,
     policy: AttachmentPolicy,
 ) -> tuple[str, tuple[str, ...]]:
     if extension == ".txt" or content_type == "text/plain":
-        try:
-            return (
-                data.decode("utf-8")[: policy.max_text_chars],
-                (),
-            )
-        except UnicodeDecodeError as exc:
-            raise AttachmentProcessingError(
-                "Text attachment must use UTF-8."
-            ) from exc
+        return _utf8_text(path, policy.max_text_chars), ()
     if extension != ".docx" and content_type != DOCX_CONTENT_TYPE:
         raise AttachmentProcessingError(
-            "Only Word DOCX and UTF-8 text attachments are supported."
+            "Only Word DOCX, UTF-8 text and PNG/JPEG/GIF/WebP image attachments are supported."
         )
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with zipfile.ZipFile(path) as archive:
             relevant = [
                 archive.getinfo(name)
                 for name in ("word/document.xml", "word/comments.xml")
@@ -696,6 +767,7 @@ async def process_turn_attachments(
         aiohttp.ClientSession
     ),
 ) -> list[ProcessedAttachment]:
+    """Download turn files into a private spool directory; call discard_attachments when done."""
     resolved_policy = policy or AttachmentPolicy.from_environment()
     raw_attachments = list(
         _field(context.activity, "attachments", []) or []
@@ -705,19 +777,51 @@ async def process_turn_attachments(
         for item in raw_attachments
         if not _is_ignored(_content_type(_field(item, "content_type", "")))
     ]
+    if not attachments:
+        return []
     send_activity = getattr(context, "send_activity", None)
-    if attachments and callable(send_activity):
+    if callable(send_activity):
         await send_activity(
-            "Document received. I am processing it and will post the result "
+            "File received. I am processing it and will post the result "
             "in this conversation."
         )
     if len(attachments) > resolved_policy.max_count:
         raise AttachmentProcessingError(
             f"At most {resolved_policy.max_count} file attachments are supported."
         )
-    connector_headers = _connector_headers(context)
+    spool = Path(tempfile.mkdtemp(prefix="autopilot-attachments-"))
     processed: list[ProcessedAttachment] = []
+    try:
+        await _process_attachments(
+            context, attachments, spool, processed, resolved_policy, client_factory,
+        )
+    except BaseException:
+        shutil.rmtree(spool, ignore_errors=True)
+        raise
+    if not any(item.path is not None for item in processed):
+        shutil.rmtree(spool, ignore_errors=True)
+    skipped = [item for item in processed if item.vision_note]
+    if skipped and callable(send_activity):
+        await send_activity(
+            "I could not view "
+            + "; ".join(f"{item.name}: {item.vision_note}" for item in skipped)
+            + " Send a smaller image, such as a compressed JPEG screenshot, if I should look at it."
+        )
+    return processed
+
+
+async def _process_attachments(
+    context: TurnContext,
+    attachments: list[Any],
+    spool: Path,
+    processed: list[ProcessedAttachment],
+    policy: AttachmentPolicy,
+    client_factory: Callable[..., aiohttp.ClientSession],
+) -> None:
+    connector_headers = _connector_headers(context)
     total_size = 0
+    vision_count = 0
+    vision_bytes = 0
     for index, attachment in enumerate(attachments, start=1):
         declared_type = _content_type(
             _field(attachment, "content_type", "")
@@ -725,14 +829,17 @@ async def process_turn_attachments(
         content = _field(attachment, "content")
         name = _safe_name(str(_field(attachment, "name", "") or ""), index)
         extension = _extension(name, declared_type, content)
+        image = declared_type.startswith("image/") or extension in IMAGE_EXTENSIONS
         if (
-            declared_type not in SUPPORTED_CONTENT_TYPES
+            not image
+            and declared_type not in SUPPORTED_CONTENT_TYPES
             and declared_type != TEAMS_FILE_DOWNLOAD_TYPE
             and extension not in SUPPORTED_EXTENSIONS
         ):
             raise AttachmentProcessingError(
                 f"Attachment '{name}' has unsupported type "
-                f"'{declared_type or 'unknown'}'."
+                f"'{declared_type or 'unknown'}'. Send Word DOCX, UTF-8 text "
+                "or PNG/JPEG/GIF/WebP image files."
             )
         content_url = str(
             _field(attachment, "content_url", "") or ""
@@ -741,15 +848,26 @@ async def process_turn_attachments(
             _field(content, "downloadUrl", "") or content_url
         )
         sharing_url = _sharing_url(content_url)
+        remaining = policy.max_total_bytes - total_size
+        max_bytes = min(policy.max_bytes, remaining)
+        too_large = (
+            f"Attachment '{name}' exceeds the {_size_label(policy.max_bytes)} per-file size limit."
+            if policy.max_bytes <= remaining
+            else f"Attachments exceed the {_size_label(policy.max_total_bytes)} per-message size limit."
+        )
+        destination = spool / f"{index:02d}"
         response_type = ""
-        if isinstance(content, bytes):
-            data = content
-        elif isinstance(content, bytearray):
-            data = bytes(content)
-        elif isinstance(content, str) and (
+        downloaded = True
+        if isinstance(content, (bytes, bytearray)):
+            size, digest = _write_inline(
+                destination, bytes(content), max_bytes=max_bytes, too_large=too_large,
+            )
+        elif isinstance(content, str) and not image and (
             extension == ".txt" or declared_type == "text/plain"
         ):
-            data = content.encode("utf-8")
+            size, digest = _write_inline(
+                destination, content.encode("utf-8"), max_bytes=max_bytes, too_large=too_large,
+            )
         elif download_url:
             configured_origin = _origin(download_url) in attachment_download_origins()
             capability = _channel_capability_url(download_url)
@@ -764,20 +882,23 @@ async def process_turn_attachments(
                     "Attachment download authorization is unavailable."
                 )
             try:
-                data, response_type = await _download(
+                size, digest, response_type = await _download(
                     download_url,
+                    destination=destination,
                     authorization_url=(
                         str(_field(context.activity, "service_url", "") or "")
                         if configured_origin
                         else content_url
                     ),
                     headers={} if capability else connector_headers,
-                    policy=resolved_policy,
+                    policy=policy,
+                    max_bytes=max_bytes,
+                    too_large=too_large,
                     client_factory=client_factory,
                 )
             except AttachmentProcessingError:
                 if sharing_url and extension == ".docx":
-                    data = b""
+                    downloaded = False
                 else:
                     raise
             except (
@@ -787,7 +908,7 @@ async def process_turn_attachments(
                 ValueError,
             ) as exc:
                 if sharing_url and extension == ".docx":
-                    data = b""
+                    downloaded = False
                 else:
                     raise AttachmentProcessingError(
                         "Attachment download failed."
@@ -796,39 +917,60 @@ async def process_turn_attachments(
             raise AttachmentProcessingError(
                 f"Attachment '{name}' has no downloadable content."
             )
-        if len(data) > resolved_policy.max_bytes:
-            raise AttachmentProcessingError(
-                "Attachment exceeds the per-file size limit."
-            )
-        total_size += len(data)
-        if total_size > resolved_policy.max_total_bytes:
-            raise AttachmentProcessingError(
-                "Attachments exceed the per-turn size limit."
-            )
+        if not downloaded or size == 0:
+            destination.unlink(missing_ok=True)
+            size, digest = 0, ""
+            if image:
+                raise AttachmentProcessingError(f"Image attachment '{name}' is empty.")
+        total_size += size
         effective_type = (
             declared_type
             if declared_type in SUPPORTED_CONTENT_TYPES
             else response_type
         )
-        if data:
+        text, comments, vision_note = "", (), ""
+        if size and image:
+            content_type = _image_type(destination)
+            if not content_type:
+                raise AttachmentProcessingError(
+                    f"Attachment '{name}' is not a valid PNG, JPEG, GIF or WebP image."
+                )
+            if PurePath(name).suffix.lower() not in IMAGE_EXTENSIONS:
+                name = f"{PurePath(name).stem or f'image-{index}'}{IMAGE_SUFFIXES[content_type]}"
+            if size > policy.max_vision_image_bytes:
+                vision_note = (
+                    f"the image is {_size_label(size)}, above the "
+                    f"{_size_label(policy.max_vision_image_bytes)} limit for viewing images."
+                )
+            elif vision_count >= policy.max_vision_images:
+                vision_note = f"at most {policy.max_vision_images} images per message can be viewed."
+            elif vision_bytes + size > policy.max_vision_total_bytes:
+                vision_note = (
+                    f"the images in this message exceed the "
+                    f"{_size_label(policy.max_vision_total_bytes)} viewing budget."
+                )
+            else:
+                vision_count += 1
+                vision_bytes += size
+        elif size:
             text, comments = _extract_document(
-                data,
+                destination,
                 extension,
                 effective_type,
-                resolved_policy,
+                policy,
             )
-            digest = hashlib.sha256(data).hexdigest()
+            content_type = (
+                DOCX_CONTENT_TYPE if extension == ".docx" or effective_type == DOCX_CONTENT_TYPE
+                else "text/plain"
+            )
         else:
-            text, comments, digest = "", (), ""
+            content_type = effective_type or declared_type
         sanitized_url = _sanitized_url(content_url)
         processed.append(
             ProcessedAttachment(
                 name=name,
-                content_type=(
-                    DOCX_CONTENT_TYPE if extension == ".docx" or effective_type == DOCX_CONTENT_TYPE
-                    else "text/plain"
-                ) if data else effective_type or declared_type,
-                size=len(data),
+                content_type=content_type,
+                size=size,
                 sha256=digest,
                 content_url_host=(
                     urlparse(sanitized_url).hostname or ""
@@ -843,10 +985,11 @@ async def process_turn_attachments(
                 sharing_url=sharing_url,
                 text=text,
                 comments=comments,
-                data=data,
+                path=destination if size else None,
+                image=image,
+                vision_note=vision_note,
             )
         )
-    return processed
 
 
 def format_attachment_context(
@@ -872,7 +1015,17 @@ def format_attachment_context(
             f"Downloaded size: {attachment.size}\n"
             f"SHA-256: {attachment.sha256 or 'not-downloaded'}"
         )
-        if original_inputs and attachment.data:
+        if attachment.image:
+            parts.append(
+                "This image is attached to this turn as visual input; look at it directly."
+                if attachment.vision_input
+                else "This image was NOT given to you as visual input because "
+                f"{attachment.vision_note} The user was told; do not describe its content."
+            )
+            if original_inputs and attachment.path is not None:
+                parts.append("Its original file is also available at the runtime-provided input path.")
+            continue
+        if original_inputs and attachment.path is not None:
             parts.append(
                 "Use the runtime-provided original input path to read/edit a copy of this document. "
                 "The extracted document text and download credentials are not included in the model prompt."

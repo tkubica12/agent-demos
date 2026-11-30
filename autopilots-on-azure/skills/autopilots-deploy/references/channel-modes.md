@@ -111,6 +111,10 @@ Every stack then needs `[stacks.agent365]` and `auth_mode = "entra"`. The deploy
 - deploys every gateway with `USE_AGENTIC_AUTH=true`, the blueprint as service
   connection, and the shared chat as `SIMULATOR_CHANNEL_CLIENT_ID` /
   `SIMULATOR_SERVICE_URL`;
+- passes the same two values to every runtime, which starts the loopback
+  `simulator-chat` MCP so Hermes can find people, list and read chats and threads,
+  and start or continue conversations with its Agent Identity token for
+  `<channel application ID>/.default` instead of Work IQ Teams;
 - keeps one entry per stack in `<host state>/registrations.json` and writes the
   complete list to the chat on every stack deployment, so stacks never drop each
   other's agents. The registration `clientId` is the Agent Identity ID.
@@ -130,8 +134,8 @@ Order and limits:
 - Scheduling, Dreaming, document retry and generated chat files stay off. The
   Worker is applied with `native_transport_enabled = false`, so no Service Bus
   namespace or DNS zone is needed.
-- The chat must reach every gateway and every gateway the chat over the private
-  network; workload egress must also allow the Work IQ and Entra endpoints. The
+- The chat must reach every gateway, and every gateway and runtime the chat, over
+  the private network; workload egress must also allow the Work IQ and Entra endpoints. The
   deployer does not verify cross-stack routing.
 - A stack that ran `infrastructure` before joining keeps its unused chat Sandbox
   Group and channel identity until its teardown. Destroy the host stack last.

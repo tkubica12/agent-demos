@@ -12,6 +12,7 @@ import uuid
 import unicodedata
 from collections import deque
 from dataclasses import replace
+from datetime import datetime
 from collections.abc import Awaitable
 from functools import cache
 from typing import Any
@@ -41,6 +42,7 @@ from bridge.attachments import (
     AttachmentProcessingError,
     ProcessedAttachment,
     attachment_download_origins,
+    discard_attachments,
     format_attachment_context,
     has_file_attachments,
     process_turn_attachments,
@@ -53,6 +55,7 @@ from bridge.channel_auth import (
     agent365_auth_configured,
     simulator_channel_configured,
 )
+from bridge.simulator_ingress import SimulatorChannel
 from bridge.document_cards import (
     action_data as document_action_data,
     create_action_token,
@@ -65,6 +68,7 @@ from bridge.interactions import (
     decode_interaction_token,
     extract_interaction_request,
     interaction_action_data,
+    interaction_text,
     render_card,
 )
 from bridge.html_widgets import (
@@ -111,7 +115,7 @@ from bridge.scheduled_learning import (
     ScheduledLearningSettings,
 )
 from bridge.telemetry import configure_telemetry, flush_telemetry, operation_span, runtime_trace_headers
-from bridge.generated_files import GeneratedAttachment, RUN_PATTERN, generated_files_enabled
+from bridge.generated_files import InputFile, RUN_PATTERN, generated_files_enabled
 from bridge.telemetry_http import TelemetryMiddleware
 from bridge.work_activity import ActiveWorkMiddleware, start_active_work
 from bridge.transport_ingress import NativeTransportIngressMiddleware
@@ -244,6 +248,7 @@ _teams_diag: deque[dict[str, Any]] = deque(maxlen=20)
 _generated_file_evidence: deque[dict[str, Any]] = deque(maxlen=64)
 _turn_delivery_evidence: deque[dict[str, Any]] = deque(maxlen=64)
 _teams_memory: dict[str, deque[dict[str, Any]]] = {}
+_teams_history_checked: dict[str, float] = {}
 _SUPPORTED_TEAMS_CONVERSATION_TYPES = {"personal", "groupchat", "channel", "team"}
 _CHANNEL_TEAMS_CONVERSATION_TYPES = {"channel", "team"}
 _TYPING_TEAMS_CONVERSATION_TYPES = {"personal", "groupchat"}
@@ -364,6 +369,9 @@ def teams_session_key(activity: Activity) -> str:
     conversation_type = teams_conversation_type(activity) or "unknown"
     conversation_id = teams_conversation_id(activity)
     if conversation_type not in _CHANNEL_TEAMS_CONVERSATION_TYPES:
+        root_id = teams_reply_chain_root_id(activity)
+        if root_id:
+            return f"teams:{conversation_type}:{teams_chat_id(activity)}:thread:{root_id}"
         return f"teams:{conversation_type}:{conversation_id}"
 
     thread_id = channel_thread_root_id(activity) or field_value(activity, "reply_to_id") or field_value(activity, "id") or "root"
@@ -556,8 +564,29 @@ def channel_thread_root_id(activity: Activity) -> str:
     return match.group(1) if match else ""
 
 
-def activity_is_channel_thread_reply(activity: Activity) -> bool:
+def teams_chat_id(activity: Activity) -> str:
+    return teams_conversation_id(activity).split(";messageid=", 1)[0]
+
+
+def teams_reply_chain_root_id(activity: Activity) -> str:
+    """Return the thread root for a reply-chain message (``;messageid=`` or ``channelData.replyChain``)."""
     root_id = channel_thread_root_id(activity)
+    if root_id or str(field_value(activity, "type") or "") != "message":
+        return root_id
+    chain_id = str(field_value(activity, "channel_data", "replyChain", "id") or "")
+    return "" if chain_id == str(field_value(activity, "id") or "") else chain_id
+
+
+def address_teams_reply_chain(activity: Activity) -> None:
+    """Route replies to a ``channelData.replyChain``-only thread message into that thread."""
+    root_id = teams_reply_chain_root_id(activity)
+    conversation = field_value(activity, "conversation")
+    if root_id and conversation is not None and ";messageid=" not in str(conversation.id or ""):
+        conversation.id = f"{conversation.id};messageid={root_id}"
+
+
+def activity_is_channel_thread_reply(activity: Activity) -> bool:
+    root_id = teams_reply_chain_root_id(activity)
     activity_id = str(field_value(activity, "id") or "")
     return bool(root_id and activity_id and activity_id != root_id)
 
@@ -672,14 +701,126 @@ def teams_memory(session_key: str) -> deque[dict[str, Any]]:
     return memory
 
 
-def remember_teams_event(session_key: str, event: dict[str, Any]) -> None:
+def stored_teams_event(event: dict[str, Any]) -> dict[str, Any]:
     stored = dict(event)
     if isinstance(stored.get("text"), str):
         stored["text"] = truncate_text(stored["text"], env_int("AUTOPILOT_TEAMS_MEMORY_EVENT_CHARS", 1200))
     stored.setdefault("ts", time.time())
-    teams_memory(session_key).append(stored)
+    return stored
+
+
+def save_teams_memory(session_key: str) -> None:
     if durable_transport.conversation_state_enabled():
         durable_transport.save_conversation_state("teams:" + session_key, list(teams_memory(session_key)))
+
+
+def remember_teams_event(session_key: str, event: dict[str, Any]) -> None:
+    teams_memory(session_key).append(stored_teams_event(event))
+    save_teams_memory(session_key)
+
+
+def merge_teams_memory(session_key: str, events: list[dict[str, Any]]) -> None:
+    if not events:
+        return
+    memory = teams_memory(session_key)
+    merged = sorted([*memory, *(stored_teams_event(event) for event in events)], key=lambda event: float(event.get("ts") or 0))
+    memory.clear()
+    memory.extend(merged)
+    save_teams_memory(session_key)
+
+
+def simulator_conversation(activity: Activity) -> bool:
+    if simulator_channel_configured():
+        return True
+    simulator = SimulatorChannel.from_environment()
+    return simulator is not None and simulator.owns(field_value(activity, "service_url"))
+
+
+def channel_history_record(message: dict[str, Any], *, agent_id: str) -> dict[str, Any]:
+    sender = message.get("from") if isinstance(message.get("from"), dict) else {}
+    agent = bool(agent_id) and sender.get("id") == agent_id
+    text = str(message.get("text") or "")
+    files = [str(item.get("name") or "file") for item in message.get("attachments") or [] if isinstance(item, dict)]
+    if files:
+        text = "\n".join(part for part in (text, "Attached files: " + ", ".join(files)) if part)
+    return {
+        "role": "agent" if agent else "user",
+        "event": "channelHistory",
+        "signalType": "channel_history",
+        "activityId": str(message.get("id") or ""),
+        "replyToId": str(message.get("replyToId") or ""),
+        "sender": runtime_display_name() if agent else str(sender.get("name") or ""),
+        "text": text,
+        "ts": datetime.fromisoformat(str(message["timestamp"]).replace("Z", "+00:00")).timestamp(),
+    }
+
+
+def teams_history_refresh_needed(session_key: str, *, anchor_id: str) -> bool:
+    memory = teams_memory(session_key)
+    if not memory:
+        return True
+    if anchor_id and not any(event.get("activityId") == anchor_id for event in memory):
+        return True
+    newest = max([float(event.get("ts") or 0) for event in memory] + [_teams_history_checked.get(session_key, 0.0)])
+    return time.time() - newest > env_int("AUTOPILOT_TEAMS_HISTORY_REFRESH_SECONDS", 60)
+
+
+async def hydrate_teams_memory(ctx: TurnContext, session_key: str, *, anchor_id: str = "") -> None:
+    """Add thread history and agent messages the bridge did not observe, such as proactive tool posts."""
+    activity = ctx.activity
+    activity_id = str(field_value(activity, "id") or "")
+    conversation_type = teams_conversation_type(activity) or "unknown"
+    root_id = teams_reply_chain_root_id(activity)
+    seed = not teams_memory(session_key)
+    if seed and root_id and root_id != activity_id and conversation_type not in _CHANNEL_TEAMS_CONVERSATION_TYPES:
+        parent_key = f"teams:{conversation_type}:{teams_chat_id(activity)}"
+        merge_teams_memory(session_key, [event for event in teams_memory(parent_key) if event.get("activityId") == root_id])
+    if (
+        (root_id and root_id == activity_id)
+        or not simulator_conversation(activity)
+        or not (seed or teams_history_refresh_needed(session_key, anchor_id=anchor_id))
+    ):
+        return
+    params = {"top": str(min(max(env_int("AUTOPILOT_TEAMS_HISTORY_MESSAGES", 20), 1), 100))}
+    if root_id:
+        params["replyChainId"] = root_id
+    conversation_id = teams_chat_id(activity)
+    try:
+        connector_client = connector_client_from_context(ctx)
+        async with connector_client.client.get(f"v3/conversations/{conversation_id}/messages", params=params) as response:
+            if response.status >= 300:
+                raise RuntimeError(f"HTTP {response.status}: {truncate_text(await response.text(), 300)}")
+            payload = await response.json()
+        agent_id = str(field_value(activity, "recipient", "id") or "")
+        records = [channel_history_record(item, agent_id=agent_id) for item in payload["value"] if isinstance(item, dict)]
+    except Exception as exc:
+        record_teams_diag(
+            {
+                "event": "channelHistoryUnavailable",
+                "conversationId": conversation_id,
+                "replyChainId": root_id,
+                "type": exc.__class__.__name__,
+                "message": truncate_text(str(exc), 300),
+            }
+        )
+        return
+    _teams_history_checked[session_key] = time.time()
+    known = {str(event.get("activityId") or "") for event in teams_memory(session_key)}
+    added = [
+        record for record in records
+        if record["activityId"] and record["activityId"] not in known and record["activityId"] != activity_id
+        and (seed or record["role"] == "agent")
+    ]
+    merge_teams_memory(session_key, added)
+    record_teams_diag(
+        {
+            "event": "channelHistoryMerged",
+            "conversationId": conversation_id,
+            "replyChainId": root_id,
+            "fetched": len(records),
+            "added": len(added),
+        }
+    )
 
 
 def context_window_size(signal_type: str, response_contract: str) -> int:
@@ -804,7 +945,7 @@ def format_teams_event_prompt(
     sender = user_display_name(activity)
     targeted = teams_is_targeted(activity)
     mention = bot_is_mentioned(activity)
-    thread_id = field_value(activity, "reply_to_id") or field_value(activity, "id") or "root"
+    thread_id = teams_reply_chain_root_id(activity) or field_value(activity, "reply_to_id") or field_value(activity, "id") or "root"
     auth_context = agent_auth_context(activity)
     reaction_line = f"\nReaction types: {', '.join(reactions)}" if reactions else ""
     return (
@@ -2196,7 +2337,9 @@ async def continue_interaction_action(
             },
             auth_context=auth_context,
         )
-        visible, _interaction = extract_interaction_request(result.text)
+        visible, interaction = extract_interaction_request(result.text)
+        if interaction:
+            visible = "\n\n".join(part for part in (visible, interaction_text(interaction)) if part)
         if not visible.strip():
             visible = "The selection was processed."
         await send_proactive_activity(
@@ -2268,11 +2411,14 @@ async def continue_widget_selection(
                 conversation_id=token["conversationId"], fallback=visible,
             )
         elif card:
-            activity, _ = render_card(
-                card, session_key=token["sessionKey"], user_id=token["userId"],
-                conversation_id=token["conversationId"],
-            )
-            activity.text = visible or card["title"]
+            try:
+                activity, _ = render_card(
+                    card, session_key=token["sessionKey"], user_id=token["userId"],
+                    conversation_id=token["conversationId"], text=visible or card["title"],
+                )
+            except ValueError:
+                visible = "\n\n".join(part for part in (visible, interaction_text(card)) if part)
+                activity = Activity(type="message", text=visible)
         else:
             activity = Activity(type="message", text=visible or "Selection processed.")
         sent = await send_proactive_activity(agent365_adapter, delivery, activity=activity)
@@ -2851,6 +2997,7 @@ async def handle_teams_invoke(
 
 @agent365_app.activity("message")
 async def handle_teams_message(ctx: TurnContext, _state: TurnState) -> None:
+    address_teams_reply_chain(ctx.activity)
     widget_value = field_value(ctx.activity, "value")
     if isinstance(widget_value, dict):
         context_update = widget_value.get("data") if widget_value.get("type") == "widgetModelContext" else widget_value
@@ -2938,45 +3085,82 @@ async def handle_teams_message(ctx: TurnContext, _state: TurnState) -> None:
             f"{runtime_display_name()} could not use the attachment: {exc}"
         )
         return
-    if attachments:
-        record_teams_diag(
-            {
-                "event": "attachmentsAccepted",
-                "conversationId": conversation_id,
-                "count": len(attachments),
-                "totalBytes": sum(item.size for item in attachments),
-                "contentTypes": sorted(
-                    {item.content_type for item in attachments}
-                ),
-            }
+    try:
+        if attachments:
+            record_teams_diag(
+                {
+                    "event": "attachmentsAccepted",
+                    "conversationId": conversation_id,
+                    "count": len(attachments),
+                    "totalBytes": sum(item.size for item in attachments),
+                    "contentTypes": sorted(
+                        {item.content_type for item in attachments}
+                    ),
+                }
+            )
+        message = teams_prompt_text(ctx.activity)
+        first_token = (
+            message.strip().lower().split(maxsplit=1)[0]
+            if message.strip()
+            else ""
         )
-    message = teams_prompt_text(ctx.activity)
-    first_token = (
-        message.strip().lower().split(maxsplit=1)[0]
-        if message.strip()
-        else ""
-    )
-    if attachments and first_token == "/learn":
-        await ctx.send_activity(
-            "Explicit learning from attachments is blocked. "
-            "Ask me to analyze the document without persisting it."
-        )
-        return
-    if not message and not attachments:
-        if conversation_type == "personal":
-            await ctx.send_activity(f"Send a text prompt for {runtime_display_name()}.")
-        else:
-            name = runtime_display_name()
-            await ctx.send_activity(f"Mention {name} with a text prompt, for example: @{name} list services from private incidents MCP.")
-        return
-    if not message:
-        message = "Review the attached document and summarize its content."
+        if attachments and first_token == "/learn":
+            await ctx.send_activity(
+                "Explicit learning from attachments is blocked. "
+                "Ask me to analyze the document without persisting it."
+            )
+            return
+        if not message and not attachments:
+            if conversation_type == "personal":
+                await ctx.send_activity(f"Send a text prompt for {runtime_display_name()}.")
+            else:
+                name = runtime_display_name()
+                await ctx.send_activity(f"Mention {name} with a text prompt, for example: @{name} list services from private incidents MCP.")
+            return
+        if not message:
+            message = "Review the attached files and summarize their content."
 
-    session_key = teams_session_key(ctx.activity)
-    signal_type = teams_signal_type(ctx.activity, message=message)
-    response_contract = teams_response_contract(ctx.activity, signal_type, session_key=session_key)
-    must_answer = response_contract == "must_answer"
-    if should_add_processing_reaction() and should_acknowledge_with_reaction(message, signal_type, session_key):
+        session_key = teams_session_key(ctx.activity)
+        await hydrate_teams_memory(ctx, session_key, anchor_id=str(field_value(ctx.activity, "reply_to_id") or ""))
+        signal_type = teams_signal_type(ctx.activity, message=message)
+        response_contract = teams_response_contract(ctx.activity, signal_type, session_key=session_key)
+        must_answer = response_contract == "must_answer"
+        if should_add_processing_reaction() and should_acknowledge_with_reaction(message, signal_type, session_key):
+            remember_teams_event(
+                session_key,
+                teams_event_memory_record(
+                    ctx.activity,
+                    event="message",
+                    message=message,
+                    signal_type=signal_type,
+                    response_contract="emoji_acknowledgement",
+                ),
+            )
+            await send_message_reaction(ctx, ctx.activity.id, "like")
+            record_teams_diag({"event": "responseSuppressed", "reason": "emojiAcknowledgement", "conversationId": conversation_id})
+            return
+        context = format_teams_context(
+            session_key,
+            signal_type=signal_type,
+            response_contract=response_contract,
+            reply_to_id=field_value(ctx.activity, "reply_to_id"),
+        )
+        private_attachment_context = format_attachment_context(
+            attachments, original_inputs=simulator_channel_configured(),
+        )
+        if private_attachment_context:
+            context = "\n\n".join(
+                value for value in (context, private_attachment_context) if value
+            )
+        prompt = format_teams_event_prompt(
+            ctx.activity,
+            message,
+            event="message",
+            context=context,
+            signal_type=signal_type,
+            response_contract=response_contract,
+        )
+        runtime_message = teams_runtime_message(message, prompt)
         remember_teams_event(
             session_key,
             teams_event_memory_record(
@@ -2984,58 +3168,25 @@ async def handle_teams_message(ctx: TurnContext, _state: TurnState) -> None:
                 event="message",
                 message=message,
                 signal_type=signal_type,
-                response_contract="emoji_acknowledgement",
+                response_contract=response_contract,
             ),
         )
-        await send_message_reaction(ctx, ctx.activity.id, "like")
-        record_teams_diag({"event": "responseSuppressed", "reason": "emojiAcknowledgement", "conversationId": conversation_id})
-        return
-    context = format_teams_context(
-        session_key,
-        signal_type=signal_type,
-        response_contract=response_contract,
-        reply_to_id=field_value(ctx.activity, "reply_to_id"),
-    )
-    private_attachment_context = format_attachment_context(
-        attachments, original_inputs=simulator_channel_configured(),
-    )
-    if private_attachment_context:
-        context = "\n\n".join(
-            value for value in (context, private_attachment_context) if value
+        status_reaction_message_id = field_value(ctx.activity, "id") if should_add_status_reaction(ctx.activity) else None
+        if status_reaction_message_id:
+            await send_message_reaction(ctx, status_reaction_message_id, "1f440_eyes")
+        await run_agent_runtime_for_teams(
+            ctx,
+            conversation_id=conversation_id,
+            session_key=session_key,
+            message=runtime_message,
+            targeted_response=targeted,
+            memory_session_key=session_key,
+            suppress_no_response=not must_answer,
+            status_reaction_message_id=status_reaction_message_id,
+            attachments=attachments,
         )
-    prompt = format_teams_event_prompt(
-        ctx.activity,
-        message,
-        event="message",
-        context=context,
-        signal_type=signal_type,
-        response_contract=response_contract,
-    )
-    runtime_message = teams_runtime_message(message, prompt)
-    remember_teams_event(
-        session_key,
-        teams_event_memory_record(
-            ctx.activity,
-            event="message",
-            message=message,
-            signal_type=signal_type,
-            response_contract=response_contract,
-        ),
-    )
-    status_reaction_message_id = field_value(ctx.activity, "id") if should_add_status_reaction(ctx.activity) else None
-    if status_reaction_message_id:
-        await send_message_reaction(ctx, status_reaction_message_id, "1f440_eyes")
-    await run_agent_runtime_for_teams(
-        ctx,
-        conversation_id=conversation_id,
-        session_key=session_key,
-        message=runtime_message,
-        targeted_response=targeted,
-        memory_session_key=session_key,
-        suppress_no_response=not must_answer,
-        status_reaction_message_id=status_reaction_message_id,
-        attachments=attachments,
-    )
+    finally:
+        discard_attachments(attachments)
 
 
 @agent365_app.activity("messageReaction")
@@ -3060,6 +3211,7 @@ async def handle_teams_message_reaction(ctx: TurnContext, _state: TurnState) -> 
         return
 
     session_key = teams_session_key(ctx.activity)
+    await hydrate_teams_memory(ctx, session_key, anchor_id=reacted_to_id)
     if not memory_has_agent_message_id(session_key, reacted_to_id):
         record_teams_diag({"event": "ignoredReactionToNonAgentMessage", "conversationId": conversation_id, "reactedToId": reacted_to_id})
         return
@@ -3281,17 +3433,28 @@ async def run_agent_runtime_for_teams(
             auth_context=auth_context,
             on_delta=emit_delta if show_public_progress else None,
             input_files=(
-                tuple(item.original_file() for item in (attachments or []) if item.data)
+                tuple(item.original_file() for item in (attachments or []) if item.path is not None)
                 if simulator_channel_configured() else ()
             ),
+            input_images=tuple(item.original_file() for item in (attachments or []) if item.vision_input),
         )
         widget_response, widget_spec = extract_widget_request(result.text)
         generated_response, generated_app_request = (
             extract_generated_app_card_request(widget_response)
         )
+        interaction_issues: list[str] = []
         model_response, interaction_spec = extract_interaction_request(
-            generated_response
+            generated_response, issues=interaction_issues,
         )
+        if interaction_issues:
+            record_teams_diag(
+                {
+                    "event": "interactionFallback",
+                    "conversationId": conversation_id,
+                    "reason": "invalidCardRequest",
+                    "message": "; ".join(interaction_issues)[:500],
+                }
+            )
         visible_response, requested_reaction = (
             split_teams_response_instructions(model_response)
         )
@@ -3308,14 +3471,26 @@ async def run_agent_runtime_for_teams(
         interaction_activity = None
         interaction_id = ""
         if interaction_spec and not attachments:
-            interaction_activity, interaction_id = render_card(
-                interaction_spec,
-                session_key=session_key,
-                user_id=user_id(ctx.activity),
-                conversation_id=conversation_id,
-            )
-            if visible_response:
-                interaction_activity.text = visible_response
+            try:
+                interaction_activity, interaction_id = render_card(
+                    interaction_spec,
+                    session_key=session_key,
+                    user_id=user_id(ctx.activity),
+                    conversation_id=conversation_id,
+                    text=visible_response or None,
+                )
+            except ValueError as card_exc:
+                record_teams_diag(
+                    {
+                        "event": "interactionFallback",
+                        "conversationId": conversation_id,
+                        "reason": "cardTooLarge",
+                        "message": str(card_exc),
+                    }
+                )
+                visible_response = "\n\n".join(
+                    part for part in (visible_response, interaction_text(interaction_spec)) if part
+                )
         elif interaction_spec:
             record_teams_diag(
                 {
@@ -3323,6 +3498,9 @@ async def run_agent_runtime_for_teams(
                     "conversationId": conversation_id,
                     "reason": "attachmentTurn",
                 }
+            )
+            visible_response = "\n\n".join(
+                part for part in (visible_response, interaction_text(interaction_spec)) if part
             )
         generated_app_activity = None
         if generated_app_request and not attachments:
@@ -3487,8 +3665,9 @@ async def run_agent_runtime_for_teams(
                     )
                     sent_activity_id = await send_teams_response(
                         ctx,
-                        visible_response
-                        or str(interaction_activity.text or ""),
+                        "\n\n".join(
+                            part for part in (visible_response, interaction_text(interaction_spec)) if part
+                        ),
                     )
             elif attachments:
                 delivery_result = await send_proactive_activity(
@@ -3632,7 +3811,8 @@ async def invoke_agent_runtime(
     metadata: dict[str, Any] | None = None,
     auth_context: AgentAuthContext | None = None,
     on_delta=None,
-    input_files: tuple[GeneratedAttachment, ...] = (),
+    input_files: tuple[InputFile, ...] = (),
+    input_images: tuple[InputFile, ...] = (),
 ) -> AgentResponse:
     request = AgentRequest(
         prompt=message,
@@ -3649,6 +3829,7 @@ async def invoke_agent_runtime(
         auth=auth_context,
         on_delta=on_delta,
         input_files=input_files,
+        input_images=input_images,
     )
     with operation_span(
         "invoke_agent",

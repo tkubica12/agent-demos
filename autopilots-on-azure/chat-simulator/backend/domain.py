@@ -12,6 +12,32 @@ from sqlalchemy.orm import Session
 from . import db
 from .auth import Identity
 from .config import Settings
+from .uploads import IMAGE_TYPES
+
+THREAD_MARKER = ";messageid="
+FILE_DOWNLOAD = "application/vnd.microsoft.teams.file.download.info"
+
+
+class TeamsError(HTTPException):
+    """Connector error rendered with the Teams/Bot Framework body {"error": {"code", "message"}}."""
+
+    def __init__(self, status_code, code, message):
+        super().__init__(status_code, message)
+        self.code = code
+
+
+def thread_root(message):
+    """Return the reply-chain root id when the stored activity addresses a thread, otherwise None."""
+    conversation_id = ((message.activity or {}).get("conversation") or {}).get("id") or ""
+    _, _, root = conversation_id.partition(THREAD_MARKER)
+    return root or None
+
+
+def action_root(conversation, message):
+    """Reply chain for activities caused by acting on a message: channel posts always, chats only inside a thread."""
+    if conversation.kind == "channel":
+        return thread_root(message) or message.id
+    return thread_root(message)
 
 
 def now():
@@ -121,8 +147,9 @@ def attachable_files(session, file_ids, conversation_id, user_id, message_id=Non
 def file_response(storage, file):
     if not storage.exists(file.id):
         raise HTTPException(404, "Stored file content not found")
+    media_type = file.content_type if file.content_type in IMAGE_TYPES else "application/octet-stream"
     return StreamingResponse(
-        storage.read_chunks(file.id), media_type="application/octet-stream",
+        storage.read_chunks(file.id), media_type=media_type,
         headers={"Content-Disposition": f"attachment; filename=\"download\"; filename*=UTF-8''{quote(file.name, safe='')}",
                  "Content-Length": str(file.size), "X-Content-Type-Options": "nosniff"},
     )
@@ -180,6 +207,14 @@ def file_json(file: db.FileRecord):
     }
 
 
+def file_attachment(file: db.FileRecord):
+    """Teams file-download attachment; contentType inside content carries the stored media type."""
+    return {"contentType": FILE_DOWNLOAD, "name": file.name,
+            "content": {"downloadUrl": f"/api/files/{file.id}/content", "uniqueId": file.id,
+                        "fileType": file.name.rsplit(".", 1)[-1], "size": file.size,
+                        "contentType": file.content_type}}
+
+
 def message_visible(message):
     data = message.activity.get("channelData", {})
     return message.activity.get("type") != "typing" and not data.get(
@@ -204,7 +239,7 @@ def _message_json(session: Session, message: db.Message):
         grouped.setdefault(reaction.emoji, []).append(session.get(db.User, reaction.user_id))
     value = {
         "id": message.id, "conversationId": message.conversation_id,
-        "replyToId": message.reply_to_id, "text": activity.get("text", ""),
+        "replyToId": message.reply_to_id, "threadId": thread_root(message), "text": activity.get("text", ""),
         "textFormat": activity.get("textFormat", "markdown"),
         "author": user_json(session.get(db.User, message.author_id)),
         "createdAt": message.created_at, "updatedAt": message.updated_at, "deleted": message.deleted,
@@ -265,10 +300,10 @@ def mention_content(session, conversation, text, mentions):
 
 
 def make_activity(session, settings: Settings, conversation, author, message_id, text, text_format,
-                  reply_to_id=None, entities=None, attachments=None):
+                  reply_to_id=None, entities=None, attachments=None, thread=False):
     conversation_id = conversation.id
-    if reply_to_id and conversation.kind == "channel":
-        conversation_id += f";messageid={reply_to_id}"
+    if reply_to_id and (conversation.kind == "channel" or thread):
+        conversation_id += f"{THREAD_MARKER}{reply_to_id}"
     value = {
         "type": "message", "id": message_id, "timestamp": now(),
         "channelId": settings.channel_id,

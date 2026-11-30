@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from bridge.generated_files import GeneratedAttachment
+from bridge.generated_files import GeneratedAttachment, InputFile
 
 
 StreamDeltaHandler = Callable[[str], Awaitable[None]]
@@ -47,7 +47,8 @@ class AgentRequest:
     metadata: dict[str, Any] = field(default_factory=dict)
     auth: AgentAuthContext | None = None
     on_delta: StreamDeltaHandler | None = field(default=None, compare=False, repr=False)
-    input_files: tuple[GeneratedAttachment, ...] = field(default=(), repr=False)
+    input_files: tuple[InputFile, ...] = field(default=(), repr=False)
+    input_images: tuple[InputFile, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)

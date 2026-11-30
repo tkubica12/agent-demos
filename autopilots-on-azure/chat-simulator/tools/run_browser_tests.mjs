@@ -40,6 +40,8 @@ const env = {
   TSIM_ALLOWED_ORIGINS: url,
   TSIM_DATABASE_URL: `sqlite:///${path.join(cache, "collaboration.db").replaceAll("\\", "/")}`,
   TSIM_STORAGE_PATH: path.join(cache, "files"),
+  TSIM_FILE_STORAGE_PATH: "",
+  TSIM_MAX_FILE_BYTES: String(25 * 1024 * 1024),
   TSIM_E2E_DATABASE: path.join(cache, "collaboration.db"),
   TSIM_E2E_URL: url,
   TSIM_E2E_IDP: `http://127.0.0.1:${idpPort}`,
@@ -179,7 +181,7 @@ try {
   summary.finishedBuild = await readyBuild();
   summary.buildChangedDuringRun = summary.testedBuild.fingerprint !== summary.finishedBuild.fingerprint;
   exitCode = summary.apiExitCode === 0 && summary.browserExitCode === 0 && !summary.buildChangedDuringRun &&
-    report.stats.skipped === 0 && report.stats.unexpected === 0 && report.stats.expected >= 9 ? 0 : 1;
+    report.stats.skipped === 0 && report.stats.unexpected === 0 && report.stats.expected >= 12 ? 0 : 1;
 } catch (error) {
   note(error.message);
   summary.error = error.message;
@@ -192,7 +194,7 @@ try {
   summary.exitCode = exitCode;
   const environment = Object.fromEntries([
     "ENV", "TSIM_TEST_IDP", "TSIM_TEST_ISSUER", "TSIM_ALLOWED_ORIGINS", "TSIM_DATABASE_URL",
-    "TSIM_STORAGE_PATH", "TSIM_E2E_DATABASE", "TSIM_E2E_URL", "TSIM_E2E_IDP", "TSIM_E2E_CONTROL",
+    "TSIM_STORAGE_PATH", "TSIM_FILE_STORAGE_PATH", "TSIM_MAX_FILE_BYTES", "TSIM_E2E_DATABASE", "TSIM_E2E_URL", "TSIM_E2E_IDP", "TSIM_E2E_CONTROL",
     "TSIM_E2E_EVIDENCE", "TSIM_E2E_RUN",
   ].map((name) => [name, env[name]]));
   await writeFile(path.join(evidence, "runner-contract.json"), JSON.stringify({
@@ -202,6 +204,7 @@ try {
       "Built frontend\\dist; the runner never builds or installs dependencies.",
       "Existing uv.lock-compatible Python environment, existing frontend\\node_modules and system Edge (msedge).",
       "Free, distinct loopback ports; no rebuild of frontend\\dist during this run.",
+      "TSIM_MAX_FILE_BYTES is pinned to 25 MiB so the C06 boundary uploads stay small; the production default is 250 MiB.",
       "Optional 10-second synthetic UI clip uses an already-installed ffmpeg; unavailable encoding is not a criterion failure.",
     ],
     portOverrides: { TSIM_E2E_BACKEND_PORT: backendPort, TSIM_E2E_IDP_PORT: idpPort,

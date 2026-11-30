@@ -27,6 +27,20 @@ const config = (expiresAt = future()) => ({
 const json = (value, status = 200) => new Response(JSON.stringify(value), {
   status, headers: { "Content-Type": "application/json" },
 });
+globalThis.XMLHttpRequest = class {
+  upload = {};
+  headers = {};
+  open(method, path) { this.method = method; this.path = path; }
+  setRequestHeader(name, value) { this.headers[name] = value; }
+  getResponseHeader(name) { return this.responseHeaders.get(name); }
+  async send(body) {
+    try {
+      const response = await fetch(this.path, { method: this.method, headers: this.headers, body });
+      Object.assign(this, { status: response.status, responseHeaders: response.headers, response: await response.blob() });
+      this.onload?.();
+    } catch { this.onerror?.(); }
+  }
+};
 function backend(t, settings = {}) {
   const calls = [];
   const settingsWithDefaults = {

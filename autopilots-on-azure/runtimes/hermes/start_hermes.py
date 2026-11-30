@@ -78,6 +78,7 @@ DEFAULT_HERMES_HOME = "/data/hermes"
 DEFAULT_GATEWAY_PORT = 9119
 DEFAULT_AGENT_MCP_PROXY_PORT = 18081
 DEFAULT_M365_COLLABORATION_MCP_PORT = 18082
+DEFAULT_SIMULATOR_CHAT_MCP_PORT = 18083
 
 
 def bool_env(name: str, default: bool = False) -> bool:
@@ -133,6 +134,7 @@ def write_env_file(home: Path) -> Path:
             "",
         ) if agentic_auth else "",
         "POWERBI_MCP_URL": os.getenv("POWERBI_MCP_URL", "") if agentic_auth else "",
+        "SIMULATOR_CHAT_MCP_URL": simulator_chat_url(),
     }
     managed = {key: value for key, value in values.items() if value}
     existing_lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
@@ -153,6 +155,10 @@ def write_env_file(home: Path) -> Path:
     return env_path
 
 
+def simulator_chat_url() -> str:
+    return os.getenv("SIMULATOR_CHAT_MCP_URL", "").strip() if agentic_auth_enabled() else ""
+
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     result = dict(base)
     for key, value in override.items():
@@ -163,13 +169,27 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return result
 
 
+TEAMS_RESPONSE_HINT = (
+    "You're replying to people in Microsoft Teams or the Teams-compatible Agent Chat Simulator "
+    "through the Autopilots gateway. Replies render as markdown. Keep quick conversational answers "
+    "short and natural. Structure anything longer than two or three sentences so it scans easily: "
+    "short paragraphs, **bold** key facts and decisions, bullet or numbered lists for options and steps, "
+    "### headings for multi-part answers, a compact markdown table for small comparisons, and fenced "
+    "code blocks only for code, commands or logs. Avoid long walls of text and deeply nested lists. "
+    "Follow the per-turn gateway instructions for files, Adaptive Cards and widgets; the gateway "
+    "delivers MEDIA lines it asked for as real chat attachments."
+)
+
+
 def hermes_config(home: Path, base: dict[str, Any] | None = None) -> dict[str, Any]:
     configure_model_environment()
     runtime_config: dict[str, Any] = {
+        "platform_hints": {"api_server": {"replace": TEAMS_RESPONSE_HINT}},
         "model": {
             "provider": os.getenv("HERMES_MODEL_PROVIDER", "azure-foundry"),
             "default": os.getenv("HERMES_MODEL", "gpt-6-1-sol"),
             "api_mode": "responses",
+            "supports_vision": True,
         },
         "memory": {"nudge_interval": int(os.getenv("HERMES_MEMORY_NUDGE_INTERVAL", "10"))},
         "skills": {
@@ -242,6 +262,8 @@ def hermes_config(home: Path, base: dict[str, Any] | None = None) -> dict[str, A
     powerbi_url = os.getenv("POWERBI_MCP_URL", "").strip() if agentic_auth_enabled() else ""
     if powerbi_url:
         mcp_servers["powerbi"] = {"url": powerbi_url, "connect_timeout": 30, "timeout": 300}
+    if simulator_chat_url():
+        mcp_servers["simulator-chat"] = {"url": simulator_chat_url(), "connect_timeout": 30, "timeout": 120}
     runtime_config["mcp_servers"] = mcp_servers
     if bool_env("USER_SCHEDULING_ENABLED", False):
         runtime_config["cron"].update({"provider": "azure", "mirror_delivery": False})
@@ -267,6 +289,7 @@ def hermes_config(home: Path, base: dict[str, Any] | None = None) -> dict[str, A
             "public-shipments",
             *WORKIQ_MCP_ENVIRONMENTS,
             "m365-collaboration",
+            "simulator-chat",
         ):
             if name not in mcp_servers:
                 configured_servers.pop(name, None)
@@ -392,6 +415,26 @@ def start_m365_collaboration_mcp(**account: Any) -> subprocess.Popen | None:
             "-m",
             "autopilots_identity.collaboration_mcp",
         ],
+        env=env,
+        **account,
+    )
+
+
+def start_simulator_chat_mcp(**account: Any) -> subprocess.Popen | None:
+    if not simulator_chat_url():
+        return None
+    missing = [
+        name for name in ("SIMULATOR_SERVICE_URL", "SIMULATOR_CHANNEL_CLIENT_ID")
+        if not os.getenv(name, "").strip()
+    ]
+    if missing:
+        raise ValueError(f"Simulator chat MCP requires: {', '.join(missing)}.")
+    port = os.getenv("SIMULATOR_CHAT_MCP_PORT", str(DEFAULT_SIMULATOR_CHAT_MCP_PORT))
+    print(f"Starting Agent Identity simulator chat MCP on 127.0.0.1:{port}", flush=True)
+    env = os.environ.copy()
+    env["SIMULATOR_CHAT_MCP_PORT"] = port
+    return subprocess.Popen(
+        [sys.executable, "-m", "autopilots_identity.simulator_chat_mcp"],
         env=env,
         **account,
     )
@@ -1000,10 +1043,12 @@ def main() -> None:
     account = as_hermes(uid, gid)
     mcp_proxy = None
     collaboration_mcp = None
+    simulator_chat_mcp = None
     gateway = None
     try:
         mcp_proxy = start_agent_mcp_proxy(**account)
         collaboration_mcp = start_m365_collaboration_mcp(**account)
+        simulator_chat_mcp = start_simulator_chat_mcp(**account)
         run_upstream_stage2(profile_home)
         if mcp_proxy:
             wait_for_loopback(mcp_proxy, int(os.getenv("AGENT_MCP_PROXY_PORT", str(DEFAULT_AGENT_MCP_PROXY_PORT))))
@@ -1011,6 +1056,11 @@ def main() -> None:
             wait_for_loopback(
                 collaboration_mcp,
                 int(os.getenv("M365_COLLABORATION_MCP_PORT", str(DEFAULT_M365_COLLABORATION_MCP_PORT))),
+            )
+        if simulator_chat_mcp:
+            wait_for_loopback(
+                simulator_chat_mcp,
+                int(os.getenv("SIMULATOR_CHAT_MCP_PORT", str(DEFAULT_SIMULATOR_CHAT_MCP_PORT))),
             )
         gateway = start_gateway(profile_home, **account)
         print(f"Started Hermes gateway pid={gateway.pid}", flush=True)
@@ -1022,7 +1072,7 @@ def main() -> None:
         app = create_health_app(home, profile_home, role_release, gateway, backup_loop)
         uvicorn.run(app, host="0.0.0.0", port=api_server_port())
     finally:
-        for process in (gateway, collaboration_mcp, mcp_proxy):
+        for process in (gateway, simulator_chat_mcp, collaboration_mcp, mcp_proxy):
             if process and process.poll() is None:
                 process.terminate()
                 try:

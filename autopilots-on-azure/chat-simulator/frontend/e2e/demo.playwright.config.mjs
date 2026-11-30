@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 import path from "node:path";
 
 for (const name of ["TSIM_DEMO_E2E_URL", "TSIM_DEMO_E2E_EXPIRED_URL", "TSIM_DEMO_E2E_ACCESS_CODE",
-  "TSIM_DEMO_E2E_EVIDENCE"]) {
+  "TSIM_DEMO_E2E_AGENT_KEY", "TSIM_DEMO_E2E_EVIDENCE"]) {
   if (!process.env[name]) throw new Error(`Demo browser tests require ${name}. Use real active and expired demo servers.`);
 }
 

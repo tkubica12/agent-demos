@@ -3,9 +3,10 @@ import {
   ArrowUpload20Regular, Clock20Regular, Document20Regular, Globe20Regular, Image20Regular,
 } from "@fluentui/react-icons";
 import type { Api, FileItem, Message } from "./api";
+import { oversizeMessage } from "./attachments";
 
-export function SharedFiles({ api, conversationId, files, messages, onSent, onError }: {
-  api: Api; conversationId: string; files: FileItem[]; messages: Message[];
+export function SharedFiles({ api, conversationId, files, messages, maxFileBytes, onSent, onError }: {
+  api: Api; conversationId: string; files: FileItem[]; messages: Message[]; maxFileBytes?: number;
   onSent: (message: Message) => void; onError: (error: unknown) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -14,7 +15,8 @@ export function SharedFiles({ api, conversationId, files, messages, onSent, onEr
   const input = useRef<HTMLInputElement>(null);
   const visible = files.filter((file) => file.name.toLowerCase().includes(query.toLowerCase()));
   async function upload(file: File) {
-    if (file.size > 25 * 1024 * 1024) { onError(new Error("Files must be 25 MB or smaller.")); return; }
+    const tooLarge = oversizeMessage(file, maxFileBytes);
+    if (tooLarge) { onError(new Error(tooLarge)); return; }
     setUploading(true);
     try {
       const uploaded = await api.upload(conversationId, file);

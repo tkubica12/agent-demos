@@ -12,16 +12,25 @@ class FileStorage(Protocol):
 
 
 class LocalFileStorage:
-    """Opaque server IDs, never client filenames, determine storage paths."""
+    """Opaque server IDs, never client filenames, determine storage paths.
 
-    def __init__(self, root: Path):
+    New files and their .partial temporaries are written only under root. Reads and discards also
+    look in legacy_root, so files written before a storage move stay available without migration.
+    """
+
+    def __init__(self, root: Path, legacy_root: Path | None = None):
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        legacy = legacy_root.resolve() if legacy_root is not None else None
+        self.roots = (self.root,) if legacy in {None, self.root} else (self.root, legacy)
 
-    def path(self, file_id: str):
+    def path(self, file_id: str, root: Path | None = None):
         if str(UUID(file_id)) != file_id:
             raise ValueError("Invalid storage ID")
-        return self.root / file_id
+        return (root or self.root) / file_id
+
+    def located(self, file_id: str):
+        return next((path for root in self.roots if (path := self.path(file_id, root)).is_file()), None)
 
     def begin(self, file_id: str):
         return self.path(file_id).with_suffix(".partial").open("xb")
@@ -30,13 +39,17 @@ class LocalFileStorage:
         self.path(file_id).with_suffix(".partial").replace(self.path(file_id))
 
     def discard(self, file_id: str):
-        self.path(file_id).with_suffix(".partial").unlink(missing_ok=True)
-        self.path(file_id).unlink(missing_ok=True)
+        for root in self.roots:
+            self.path(file_id, root).with_suffix(".partial").unlink(missing_ok=True)
+            self.path(file_id, root).unlink(missing_ok=True)
 
     def exists(self, file_id: str):
-        return self.path(file_id).is_file()
+        return self.located(file_id) is not None
 
     def read_chunks(self, file_id: str):
-        with self.path(file_id).open("rb") as source:
+        path = self.located(file_id)
+        if path is None:
+            raise FileNotFoundError(file_id)
+        with path.open("rb") as source:
             while chunk := source.read(256 * 1024):
                 yield chunk

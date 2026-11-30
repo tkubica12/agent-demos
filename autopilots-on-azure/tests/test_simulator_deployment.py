@@ -4,12 +4,14 @@ import asyncio
 import base64
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import itertools
 import json
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -627,7 +629,9 @@ class SimulatorDeploymentTests(unittest.TestCase):
             "scripts.simulator_hosting.AzureCliCredential",
         ), patch("scripts.simulator_hosting.group_client") as factory, patch(
             "scripts.simulator_hosting.prepare_disk_image", return_value="disk",
-        ), patch("scripts.simulator_hosting.require_always_running", return_value={}):
+        ), patch("scripts.simulator_hosting.require_always_running", return_value={}), patch(
+            "scripts.simulator_hosting.apply_release",
+        ):
             factory.return_value.__enter__.return_value = group
             deploy_host(
                 {"environment": "training"}, binding, {"acr_name": ""},
@@ -756,6 +760,280 @@ class SimulatorDeploymentTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             verify(config, root)
+
+
+def succeeded(stdout: str = "") -> SimpleNamespace:
+    return SimpleNamespace(exit_code=0, stdout=stdout, stderr="")
+
+
+class FakeSimulatorSandbox:
+    """Interprets the in-place upgrade's remote scripts and records what each step asked the Sandbox to do."""
+
+    def __init__(self, config: dict | None = None, *, install_error: str = ""):
+        from scripts import simulator_upgrade
+
+        self.upgrade = simulator_upgrade
+        self.config = config
+        self.install_error = install_error
+        self.files: dict[str, object] = {}
+        self.scripts: list[tuple[str, dict]] = []
+        self.preflight_config = None
+        self.add_volume_mount = Mock()
+        self.begin_delete = Mock()
+        self.begin_stop = Mock()
+        self.begin_resume = Mock()
+        self.ensure_running = Mock()
+        self.get = Mock(return_value=SimpleNamespace(ports=[SimpleNamespace(port=8000, url="https://simulator.test/")]))
+
+    def write_file(self, path, content, mode=None):
+        self.files[path] = content
+
+    def read_file(self, path):
+        return self.files[path]
+
+    def ran(self, script: str) -> list[dict]:
+        return [params for source, params in self.scripts if source == script]
+
+    def exec(self, command: str) -> SimpleNamespace:
+        upgrade = self.upgrade
+        if command.startswith("chown 10001:10001 "):
+            self.config = json.loads(self.files[upgrade.CONFIG_PATH + ".next"])["environment"]
+            return succeeded()
+        _, _, script, *arguments = shlex.split(command)
+        params = json.loads(base64.b64decode(arguments[0])) if arguments and script != upgrade.MOUNT_PROBE else {}
+        self.scripts.append((script, params))
+        if script == upgrade.CONFIG_READ:
+            return succeeded(json.dumps(self.config))
+        if script == upgrade.EXPORT_SCRIPT:
+            self.files[upgrade.ARCHIVE] = b"release-archive"
+            return succeeded(json.dumps({"sha256": hashlib.sha256(b"release-archive").hexdigest()}))
+        if script == upgrade.INSTALL_SCRIPT:
+            if self.install_error:
+                return SimpleNamespace(exit_code=1, stdout="", stderr=self.install_error)
+            return succeeded(json.dumps({"status": "installed"}))
+        if script == upgrade.MOUNT_PROBE:
+            return succeeded("writable")
+        if script == upgrade.PREFLIGHT_SCRIPT:
+            self.preflight_config = dict(self.config)
+            return succeeded(json.dumps({"release": params["release"]}))
+        raise AssertionError(f"Unexpected Sandbox command: {command[:80]}")
+
+
+class SimulatorInPlaceUpgradeTests(unittest.TestCase):
+    labels = {"app": "autopilots-on-azure", "environment": "training", "service": "simulator"}
+    previous = {"TSIM_DATABASE_URL": "sqlite:////mnt/tsim/simulator.db", "TSIM_AUTH_MODE": "entra"}
+    release = hashlib.sha256(b"new-image").hexdigest()[:32]
+
+    def simulator(self, image: str) -> dict:
+        return {"id": "simulator", "labels": {**self.labels, "image": image}}
+
+    def group(self, sandboxes: list[dict], target: FakeSimulatorSandbox):
+        group = Mock()
+        group._group_path = "/group"
+        group.list_volumes.return_value = []
+        group.get_volume.return_value.is_attached = False
+        self.clients = {"simulator": target, "release-export": FakeSimulatorSandbox()}
+        group.get_sandbox_client.side_effect = lambda identifier: self.clients.setdefault(identifier, Mock())
+        group._dp_get.side_effect = lambda path: (
+            list(sandboxes) if path == "/group/sandboxes"
+            else {"volumes": [{"volumeName": "simulator-data", "mountpoint": "/mnt/tsim"}]}
+        )
+        group._dp_put.side_effect = lambda path, body: {
+            "id": "release-export" if body["labels"]["service"] == "simulator-release" else "simulator",
+        }
+        return group
+
+    def deploy(self, group, root: Path, health=None):
+        from scripts.simulator_hosting import deploy_host
+
+        with patch("scripts.simulator_hosting.AzureCliCredential"), patch(
+            "scripts.simulator_hosting.group_client",
+        ) as factory, patch("scripts.simulator_hosting.prepare_disk_image", return_value="disk"), patch(
+            "scripts.simulator_hosting.require_always_running", return_value={},
+        ), patch("scripts.simulator_upgrade.require_service_health", side_effect=health) as checked:
+            factory.return_value.__enter__.return_value = group
+            result = deploy_host(
+                {"environment": "training"}, {"subscription_id": "subscription", "identity_client_id": "identity"},
+                {"acr_name": "registry"}, {"image": "new-image", "source": "new-image"}, root / "hosting.json",
+            )
+        return result, checked
+
+    def test_image_change_upgrades_existing_sandbox_in_place_and_preserves_settings(self):
+        from scripts import simulator_upgrade as upgrade
+
+        target = FakeSimulatorSandbox(dict(self.previous))
+        group = self.group([self.simulator("0" * 32)], target)
+        with tempfile.TemporaryDirectory() as temporary:
+            result, health = self.deploy(group, Path(temporary))
+            saved = json.loads((Path(temporary) / "hosting.json").read_text())
+        directory = f"/mnt/tsim/releases/{self.release}"
+        desired = {**self.previous, "TSIM_RELEASE": self.release, "UVICORN_APP_DIR": directory,
+                   "TSIM_FILE_STORAGE_PATH": "/mnt/tsim-files/files"}
+        target.begin_delete.assert_not_called()
+        group._dp_put.assert_called_once()
+        export = group._dp_put.call_args.args[1]
+        self.assertEqual(export["labels"]["service"], "simulator-release")
+        self.assertNotIn("ports", export)
+        self.assertNotIn("volumes", export)
+        self.clients["release-export"].begin_delete.assert_called_once()
+        self.assertEqual([(item["release"], item["keep"]) for item in target.ran(upgrade.INSTALL_SCRIPT)],
+                         [(self.release, "")])
+        group.create_volume.assert_any_call("simulator-files", type="AzureBlob", labels=self.labels)
+        mount = target.add_volume_mount.call_args.args[0]
+        self.assertEqual((mount.volume_name, mount.mountpoint), ("simulator-files", "/mnt/tsim-files"))
+        self.assertEqual(target.preflight_config, self.previous)
+        self.assertEqual(target.ran(upgrade.PREFLIGHT_SCRIPT)[0]["environment"], desired)
+        self.assertEqual(target.config, desired)
+        health.assert_called_once_with(target, 8000, self.release, health_path="/api/health")
+        for record in (result, saved):
+            self.assertEqual(record["sandbox_id"], "simulator")
+            self.assertEqual(record["url"], "https://simulator.test")
+            self.assertEqual(record["release"], self.release)
+            self.assertEqual(record["application_directory"], directory)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            self.deploy(group, Path(temporary))
+        self.assertEqual(target.ran(upgrade.INSTALL_SCRIPT)[-1]["keep"], self.release)
+        self.assertEqual(len(target.ran(upgrade.PREFLIGHT_SCRIPT)), 1)
+        self.assertEqual(target.config, desired)
+
+    def test_new_simulator_mounts_file_volume_and_configuration_selects_release(self):
+        from scripts import simulator_upgrade as upgrade
+        from scripts.simulator_hosting import configure_host
+
+        target = FakeSimulatorSandbox()
+        group = self.group([], target)
+        with tempfile.TemporaryDirectory() as temporary:
+            result, _ = self.deploy(group, Path(temporary))
+        created = group._dp_put.call_args.args[1]
+        self.assertEqual(created["labels"]["image"], self.release)
+        self.assertEqual([item["volumeName"] for item in created["volumes"]], ["simulator-data"])
+        self.assertEqual(result["application_directory"], "")
+        self.assertFalse(target.ran(upgrade.EXPORT_SCRIPT) or target.ran(upgrade.INSTALL_SCRIPT))
+        self.assertFalse(target.ran(upgrade.PREFLIGHT_SCRIPT))
+        target.add_volume_mount.assert_called_once()
+
+        legacy = {key: value for key, value in result.items()
+                  if key not in {"release", "application_directory", "file_storage_path"}}
+        for binding, expected, release in (
+            (result, {"TSIM_AUTH_MODE": "entra", "TSIM_RELEASE": self.release,
+                      "TSIM_FILE_STORAGE_PATH": "/mnt/tsim-files/files"}, self.release),
+            (legacy, {"TSIM_AUTH_MODE": "entra"}, ""),
+        ):
+            with patch("scripts.simulator_hosting.AzureCliCredential"), patch(
+                "scripts.simulator_hosting.group_client",
+            ) as factory, patch(
+                "scripts.simulator_hosting.simulator_environment", return_value={"TSIM_AUTH_MODE": "entra"},
+            ), patch("scripts.simulator_hosting.require_service_health") as health:
+                factory.return_value.__enter__.return_value = group
+                configure_host({}, binding, {}, [])
+            self.assertEqual(target.config, expected)
+            health.assert_called_once_with(target, 8000, release, health_path="/api/health")
+
+    def test_dependency_change_fails_before_touching_running_simulator(self):
+        from scripts import simulator_upgrade as upgrade
+
+        target = FakeSimulatorSandbox(dict(self.previous),
+                                      install_error="An in-place update cannot apply it; the running simulator was not changed.")
+        group = self.group([self.simulator("0" * 32)], target)
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, "cannot apply"):
+                self.deploy(group, Path(temporary))
+            self.assertFalse((Path(temporary) / "hosting.json").exists())
+        self.assertEqual(target.config, self.previous)
+        self.assertFalse(target.ran(upgrade.PREFLIGHT_SCRIPT))
+        target.add_volume_mount.assert_not_called()
+        target.begin_delete.assert_not_called()
+        self.clients["release-export"].begin_delete.assert_called_once()
+
+    def test_unhealthy_release_restores_previous_settings(self):
+        target = FakeSimulatorSandbox(dict(self.previous))
+        group = self.group([self.simulator("0" * 32)], target)
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(TimeoutError, "unhealthy"):
+                self.deploy(group, Path(temporary), health=[TimeoutError("unhealthy"), None])
+        self.assertEqual(target.config, self.previous)
+        target.begin_stop.assert_called_once()
+        target.begin_resume.assert_called_once()
+        target.begin_delete.assert_not_called()
+
+    def test_leftover_release_sandboxes_are_removed_but_foreign_sandboxes_are_refused(self):
+        leftover = {"id": "old-export", "labels": {**self.labels, "service": "simulator-release"}}
+        target = FakeSimulatorSandbox(dict(self.previous))
+        group = self.group([self.simulator(self.release), leftover], target)
+        with tempfile.TemporaryDirectory() as temporary:
+            self.deploy(group, Path(temporary))
+        self.clients["old-export"].begin_delete.assert_called_once()
+        target.begin_delete.assert_not_called()
+        group._dp_put.assert_not_called()
+
+        foreign = {"id": "foreign", "labels": {**self.labels, "service": "gateway"}}
+        target = FakeSimulatorSandbox(dict(self.previous))
+        group = self.group([self.simulator(self.release), leftover, foreign], target)
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, "unowned"):
+                self.deploy(group, Path(temporary))
+        self.assertNotIn("old-export", self.clients)
+        group._dp_put.assert_not_called()
+
+    def run_remote(self, script: str, params: dict) -> subprocess.CompletedProcess:
+        from scripts.simulator_upgrade import encoded
+
+        return subprocess.run([sys.executable, "-c", script, encoded(params)], capture_output=True, text=True)
+
+    def application(self, root: Path, distributions: list[str]) -> Path:
+        (root / "backend" / "__pycache__").mkdir(parents=True)
+        (root / "backend" / "app.py").write_text("RELEASE = 1\n")
+        (root / "backend" / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"cache")
+        (root / "frontend" / "dist").mkdir(parents=True)
+        (root / "frontend" / "dist" / "index.html").write_text("<html></html>")
+        for name in distributions:
+            (root / ".venv" / "lib" / "python3.12" / "site-packages" / name).mkdir(parents=True)
+        return root
+
+    def test_release_archive_is_deterministic_and_install_rejects_dependency_or_path_changes(self):
+        import tarfile
+        from scripts.simulator_upgrade import EXPORT_SCRIPT, INSTALL_SCRIPT
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.application(root / "new", ["fastapi-1.dist-info", "httpx-1.dist-info"])
+            target = self.application(root / "old", ["fastapi-1.dist-info"])
+            digests = []
+            for name in ("first.tar.gz", "second.tar.gz"):
+                exported = self.run_remote(EXPORT_SCRIPT, {
+                    "application": str(source), "archive": str(root / name), "release": "a" * 32, "image": "new",
+                })
+                self.assertEqual(exported.returncode, 0, exported.stderr)
+                digests.append(json.loads(exported.stdout)["sha256"])
+            self.assertEqual(digests[0], digests[1])
+            with tarfile.open(root / "first.tar.gz") as archive:
+                self.assertEqual(sorted(archive.getnames()),
+                                 ["backend/app.py", "frontend/dist/index.html", "release.json"])
+
+            installed = self.run_remote(INSTALL_SCRIPT, {
+                "application": str(target), "releases": str(root / "releases"), "release": "a" * 32,
+                "archive": str(root / "first.tar.gz"), "sha256": digests[0], "keep": "",
+            })
+            self.assertNotEqual(installed.returncode, 0)
+            self.assertIn("cannot apply", installed.stderr)
+            self.assertIn("httpx-1.dist-info", installed.stderr)
+            self.assertFalse((root / "releases").exists())
+            self.assertFalse((root / "first.tar.gz").exists())
+
+            hostile = root / "hostile.tar.gz"
+            with tarfile.open(hostile, "w:gz") as archive:
+                for name in ("release.json", "backend/../../escaped.py"):
+                    info = tarfile.TarInfo(name)
+                    info.size = 2
+                    archive.addfile(info, io.BytesIO(b"{}"))
+            installed = self.run_remote(INSTALL_SCRIPT, {
+                "application": str(source), "releases": str(root / "releases"), "release": "a" * 32,
+                "archive": str(hostile), "sha256": hashlib.sha256(hostile.read_bytes()).hexdigest(), "keep": "",
+            })
+            self.assertNotEqual(installed.returncode, 0)
+            self.assertIn("unexpected entry", installed.stderr)
+            self.assertFalse((root / "escaped.py").exists())
 
 
 if __name__ == "__main__":

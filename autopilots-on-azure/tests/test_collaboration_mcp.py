@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -28,6 +28,7 @@ from autopilots_identity.collaboration_mcp import (
     safe_local_path,
     share_id,
     stage_pending_publish,
+    stream_drive_item,
     upload_drive_item,
     upload_agent_results_copy,
     upload_office_file,
@@ -341,6 +342,41 @@ class CollaborationMcpTests(unittest.TestCase):
             normalize_markdown_text(rendered),
             "bytem ______, dítě ______",
         )
+
+    def test_office_transfers_stream_files_and_enforce_graph_upload_limit(self):
+        original_client = httpx.AsyncClient
+        seen = []
+
+        def handle(request):
+            seen.append(request)
+            if request.method == "GET":
+                return httpx.Response(200, content=b"x" * 10)
+            return httpx.Response(200, json={"id": "item-1", "eTag": "etag-2"})
+
+        item = {"id": "item-1", "eTag": "etag-1", "size": 10, "parentReference": {"driveId": "drive-1"}}
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch("autopilots_identity.collaboration_mcp.graph_token", AsyncMock(return_value="token")),
+            patch(
+                "autopilots_identity.collaboration_mcp.httpx.AsyncClient",
+                side_effect=lambda **kwargs: original_client(transport=httpx.MockTransport(handle), **kwargs),
+            ),
+        ):
+            target = Path(temp_dir) / "document.docx"
+            with target.open("wb") as handle_file:
+                size = asyncio.run(stream_drive_item(item, handle_file.write))
+            result = asyncio.run(upload_drive_item(item, target, "etag-1"))
+            with patch("autopilots_identity.collaboration_mcp.MAX_OFFICE_FILE_BYTES", 9):
+                with self.assertRaisesRegex(ValueError, "250 MB"):
+                    asyncio.run(stream_drive_item({**item, "size": 0}, bytearray().extend))
+                with self.assertRaisesRegex(ValueError, "250 MB"):
+                    asyncio.run(upload_drive_item(item, target, "etag-1"))
+
+        self.assertEqual(size, 10)
+        self.assertEqual(seen[1].method, "PUT")
+        self.assertEqual(seen[1].headers["Content-Length"], "10")
+        self.assertEqual(seen[1].content, b"x" * 10)
+        self.assertEqual(result["eTag"], "etag-2")
 
     def test_upload_retries_transient_sharepoint_lock(self):
         request = httpx.Request(

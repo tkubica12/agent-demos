@@ -300,12 +300,13 @@ gateway internal evidence endpoints require their API key and exact conversation
 or run IDs. Never export debug payloads/tokens as evidence. Frozen widget/skill
 contents must remain unchanged.
 
-Original DOCX/TXT uploads are downloaded and validated at the gateway, then streamed
+Original DOCX/TXT and image uploads are spooled to disk and validated at the gateway, then streamed
 through the authenticated turn-file protocol into separate runtime-local inputs.
 The model receives only safe metadata and exact input paths, not document text,
 bytes/base64 or download credentials. Inputs bind the Worker, invoking user,
 conversation, private native session and the same admission/run; limits remain
-20 files, 50 MiB each and 300 MiB total, with one-hour retention. Original inputs
+20 files, 250 MiB each and 500 MiB total, with one-hour retention. Images within the
+vision budget are additionally sent to the model as native multimodal input. Original inputs
 are read-only by contract and hash-checked again before export. Scripts edit copies
 in the existing output workspace and return them through `MEDIA`; no shared mount
 or Microsoft 365 tool is needed. This is not an OS sandbox against arbitrary code.

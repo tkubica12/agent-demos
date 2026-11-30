@@ -10,11 +10,12 @@ import {
   MoreHorizontal20Regular, People20Regular, PeopleAdd20Regular, PersonAdd20Regular, PersonArrowLeft20Regular, Search20Regular,
   Settings20Regular, Tag20Regular,
 } from "@fluentui/react-icons";
-import { ApiError, type Channel, type Chat, type FileItem, type Message, type RealtimeEvent,
+import { ApiError, threadRootOf, type Channel, type Chat, type FileItem, type Message, type RealtimeEvent,
   type Team, type TypingEvent, type User } from "./api";
 import type { Session } from "./auth/session";
 import { demoSocketRefusal } from "./auth/demo";
-import { Composer } from "./Composer";
+import { Composer, type ComposerHandle } from "./Composer";
+import { FileDropZone } from "./FileDropZone";
 import { Emoji } from "./emoji";
 import { MessageList } from "./Messages";
 import { SharedFiles } from "./SharedFiles";
@@ -27,8 +28,8 @@ import "./management.css";
 type Page = "conversation" | "directory" | "new-chat" | "activity";
 const route = () => new URLSearchParams(location.hash.slice(1));
 
-export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
-  session: Session; onSwitchAccount: () => void; dark: boolean; onTheme: () => void;
+export function Workspace({ session, onSwitchAccount, dark, onTheme, maxFileBytes }: {
+  session: Session; onSwitchAccount: () => void; dark: boolean; onTheme: () => void; maxFileBytes?: number;
 }) {
   const { api, user: me } = session;
   const [users, setUsers] = useState<User[]>([]);
@@ -68,6 +69,22 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
   const [directoryDescending, setDirectoryDescending] = useState(false);
   const [teamMemberCounts, setTeamMemberCounts] = useState<Record<string, number>>({});
   const pendingChat = useRef<{ key: string; chat: Chat } | null>(null);
+  const conversationComposer = useRef<ComposerHandle>(null);
+  const threadComposer = useRef<ComposerHandle>(null);
+  const activityComposer = useRef<ComposerHandle>(null);
+  useEffect(() => {
+    const refuseStrayFiles = (event: DragEvent) => {
+      if (event.defaultPrevented || !event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    };
+    window.addEventListener("dragover", refuseStrayFiles);
+    window.addEventListener("drop", refuseStrayFiles);
+    return () => {
+      window.removeEventListener("dragover", refuseStrayFiles);
+      window.removeEventListener("drop", refuseStrayFiles);
+    };
+  }, []);
   const epoch = useRef(0);
   const selection = useRef(selectedId);
   const accessReady = useRef(false);
@@ -239,7 +256,9 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
     if (dialog?.kind === "manageChat" && !chats.some((item) => item.id === dialog.chat.id)) setDialog(null);
   }, [chats, dialog]);
   const currentMessages = selectedId ? messages[selectedId] ?? [] : [];
-  const root = currentMessages.find((message) => message.id === rootId && !message.replyToId);
+  const groupChat = chat?.conversationType === "groupChat";
+  const root = channel || groupChat ? currentMessages.find((message) =>
+    message.id === rootId && !threadRootOf(message, !!channel)) : undefined;
   const title = channel?.name ?? chat?.name ?? "Chat";
   useEffect(() => {
     if (!ready || !selectedId) return;
@@ -325,10 +344,12 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
     window.addEventListener("keydown", shortcut);
     return () => { window.removeEventListener("hashchange", changed); window.removeEventListener("keydown", shortcut); };
   }, []);
+  const isChannelConversation = (conversationId: string) =>
+    teams.some((item) => item.channels.some((item) => item.conversationId === conversationId));
   function openThread(message: Message) {
-    if (page !== "activity") navigate(message.conversationId, message.replyToId ?? message.id);
+    const thread = threadRootOf(message, isChannelConversation(message.conversationId)) ?? message.id;
+    if (page !== "activity") navigate(message.conversationId, thread);
     else {
-      const thread = message.replyToId ?? message.id;
       setRootId(thread);
       location.hash = new URLSearchParams({ view: "activity", conversation: message.conversationId, thread,
         ...(selectedNoticeId ? { notice: selectedNoticeId } : {}) }).toString();
@@ -336,8 +357,8 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
   }
   function selectNotice(notice: Notice) {
     const conversationId = notice.message.conversationId;
-    const isChannel = teams.some((item) => item.channels.some((item) => item.conversationId === conversationId));
-    const thread = isChannel ? notice.message.replyToId ?? notice.message.id : undefined;
+    const isChannel = isChannelConversation(conversationId);
+    const thread = isChannel ? notice.message.replyToId ?? notice.message.id : notice.message.threadId ?? undefined;
     setSelectedId(conversationId); setRootId(thread ?? null); setPage("activity"); setTab("conversation");
     setSelectedNoticeId(notice.id); setReadNotices((current) => new Set(current).add(notice.id));
     if (conversationId !== selection.current) { setMembers([]); setFiles([]); }
@@ -409,7 +430,7 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
     .sort((a, b) => (directoryDescending ? -1 : 1) * a.name.localeCompare(b.name));
   const sharedProps = {
     api, me, messages: currentMessages, channel: !!channel,
-    groupChat: chat?.conversationType === "groupChat", onChange: applyMessage,
+    groupChat, onChange: applyMessage,
     dark, typing: Object.values(typing).filter((event) => event.conversationId === selectedId),
     onThread: openThread, onError: reportError,
     onMarkUnread: (message: Message) => setLastRead((current) => ({ ...current, [message.conversationId]: message.id })),
@@ -417,6 +438,7 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
   };
   const showConversation = ready && selectedId && (channel || chat) && page === "conversation";
   const showActivityConversation = ready && page === "activity" && selectedNoticeId && selectedId && (channel || chat);
+  const activityThread = !!channel || (groupChat && !!rootId);
 
   return <div className={`workspace ${page === "activity" ? "activity-workspace" : ""} ${dark ? "dark" : ""}`} data-testid="authenticated"
     data-auth-source={session.mode} data-connection={connection}>
@@ -569,11 +591,13 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
         </div>
         <Composer api={api} createConversation={() => createChat().then((value) => value.conversationId)}
           disabled={!chatUsers.length || creating || (chatUsers.length > 1 && !chatName.trim())} label="Type a message"
+          maxFileBytes={maxFileBytes}
           users={[me, ...chatUsers]} onSent={(message) => { applyMessage(message); navigate(message.conversationId); }} onError={reportError} />
       </div>}
       {ready && page === "activity" && !showActivityConversation && <div className="activity-empty">
         <Alert20Regular /><h2>Your activity</h2><p>Select a notification to open its conversation.</p></div>}
-      {showActivityConversation && <section className="management-activity-conversation" aria-label="Activity conversation">
+      {showActivityConversation && <FileDropZone className="management-activity-conversation" aria-label="Activity conversation"
+        enabled={!activityThread || !!root} onFiles={(files) => activityComposer.current?.addFiles(files)}>
         <header className="management-activity-conversation-header">
           <Avatar name={team?.name ?? title} shape={channel ? "square" : "circular"} size={32} color="colorful" />
           <div><h2>{title}</h2><span>{team?.name ?? chat?.name}</span></div>
@@ -582,16 +606,19 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
           <button aria-label="Find in activity conversation" disabled><Search20Regular /></button>
           <button aria-label="More activity conversation options" disabled><MoreHorizontal20Regular /></button>
         </header>
-        {channel && !root ? <div className="loading-state" role="status">{messages[selectedId]
-          ? "This thread is no longer available. Go to the channel to continue." : "Loading thread…"}</div> : <>
-          <MessageList {...sharedProps} root={channel ? root : undefined} thread={!!channel} />
-          <Composer key={`activity:${selectedId}:${rootId ?? ""}`} api={api} conversationId={selectedId} users={members}
-            label={channel ? "Reply in thread" : "Type a message"} replyToId={channel ? root?.id : undefined}
+        {activityThread && !root ? <div className="loading-state" role="status">{messages[selectedId]
+          ? `This thread is no longer available. Go to the ${channel ? "channel" : "chat"} to continue.`
+          : "Loading thread…"}</div> : <>
+          <MessageList {...sharedProps} root={activityThread ? root : undefined} thread={activityThread} />
+          <Composer ref={activityComposer} key={`activity:${selectedId}:${rootId ?? ""}`} api={api} conversationId={selectedId}
+            users={members} maxFileBytes={maxFileBytes}
+            label={activityThread ? "Reply in thread" : "Type a message"} replyToId={activityThread ? root?.id : undefined}
             onSent={applyMessage} onError={reportError} />
         </>}
-      </section>}
+      </FileDropZone>}
       {showConversation && <div className="conversation-layout">
-        <section className="conversation-section">
+        <FileDropZone className="conversation-section" enabled={tab !== "files"}
+          onFiles={(files) => conversationComposer.current?.addFiles(files)}>
           <header className="conversation-header">
             <Avatar name={team?.name ?? title} shape={channel || chat?.conversationType === "groupChat" ? "square" : "circular"}
               size={32} color="colorful" />
@@ -617,20 +644,23 @@ export function Workspace({ session, onSwitchAccount, dark, onTheme }: {
           {channel && !root && threadsBanner && <div className="threads-banner"><Info20Filled /><span>Follow threads to stay on top of conversations.</span>
             <button disabled>Learn more</button><button aria-label="Dismiss threads tip" onClick={() => setThreadsBanner(false)}><Dismiss20Regular /></button></div>}
           {tab === "files" ? <SharedFiles key={selectedId} api={api} conversationId={selectedId} files={files}
-            messages={currentMessages} onSent={applyMessage} onError={reportError} /> : <>
+            messages={currentMessages} maxFileBytes={maxFileBytes} onSent={applyMessage} onError={reportError} /> : <>
             <MessageList {...sharedProps} />
-            <Composer key={selectedId} api={api} conversationId={selectedId} users={members}
+            <Composer ref={conversationComposer} key={selectedId} api={api} conversationId={selectedId} users={members}
+              maxFileBytes={maxFileBytes}
               label={channel ? "Message in channel" : "Type a message"} onSent={applyMessage} onError={reportError} />
           </>}
-        </section>
-        {root && <aside className="thread-pane" aria-label="Thread">
+        </FileDropZone>
+        {root && <FileDropZone as="aside" className="thread-pane" aria-label="Thread"
+          onFiles={(files) => threadComposer.current?.addFiles(files)}>
           <header className="thread-header"><h2>Threads</h2><ChevronRight16Regular />
             <span className="thread-title">{root.text.replace(/<\/?at>/g, "")}</span>
             <button aria-label="Close thread" onClick={() => navigate(selectedId)}><Dismiss20Regular /></button></header>
           <MessageList {...sharedProps} root={root} thread />
-          <Composer key={root.id} api={api} conversationId={selectedId} users={members}
+          <Composer ref={threadComposer} key={root.id} api={api} conversationId={selectedId} users={members}
+            maxFileBytes={maxFileBytes}
             label="Reply in thread" replyToId={root.id} onSent={applyMessage} onError={reportError} />
-        </aside>}
+        </FileDropZone>}
       </div>}
       {ready && page === "conversation" && !showConversation && <div className="welcome-state">
         <Chat20Regular /><h2>Welcome to the simulator</h2><p>Select a channel or start a conversation.</p>

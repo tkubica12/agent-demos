@@ -23,7 +23,7 @@ import scripts.sandbox_runtime as sandbox_runtime
 from bridge.durable_transport import Journal
 from bridge.runtime.base import AgentRequest, AgentResponse, DreamRequest
 from bridge.generated_files import (
-    GeneratedAttachment, GeneratedFileError, INPUT_SCOPE_HEADER, SCOPE_HEADER, RUN_HEADER,
+    GeneratedAttachment, GeneratedFileError, INPUT_SCOPE_HEADER, InputFile, SCOPE_HEADER, RUN_HEADER,
     conversation_file_scope, input_file_scope,
 )
 from bridge.runtime.hermes import (
@@ -46,13 +46,45 @@ from scripts.sandbox_runtime import (
 
 
 
+def spooled_input(directory: str, name: str, content_type: str, data: bytes) -> InputFile:
+    path = Path(directory) / name
+    path.write_bytes(data)
+    return InputFile(name, content_type, path, len(data), hashlib.sha256(data).hexdigest())
+
+
 class RuntimeAdapterTests(unittest.TestCase):
+    def test_images_are_sent_as_multimodal_input_within_the_request_cap(self):
+        small = b"\x89PNG\r\n\x1a\n" + b"a" * 100
+        large = b"\xff\xd8\xff" + b"b" * 7_000_000
+        with tempfile.TemporaryDirectory() as directory:
+            images = (
+                spooled_input(directory, "small.png", "image/png", small),
+                spooled_input(directory, "large.jpg", "image/jpeg", large),
+            )
+            payload = hermes_runtime.native_run_input("What is shown?", images, reserved_bytes=3_000_000)
+            self.assertEqual(hermes_runtime.native_run_input("Plain", (), reserved_bytes=0), "Plain")
+            Path(images[0].path).write_bytes(small[:-1] + b"x")
+            with self.assertRaises(GeneratedFileError):
+                hermes_runtime.native_run_input("What is shown?", images[:1], reserved_bytes=0)
+        content = payload[0]["content"]
+        self.assertEqual(payload[0]["role"], "user")
+        self.assertEqual(content[1], {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64," + base64.b64encode(small).decode()},
+        })
+        self.assertEqual(len(content), 2)
+        self.assertIn("What is shown?", content[0]["text"])
+        self.assertIn("large.jpg", content[0]["text"])
+        self.assertIn("request size limit", content[0]["text"])
+
     def test_original_input_bytes_are_uploaded_privately_before_one_native_admission(self):
         original = b"private original file bytes"
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
         request = AgentRequest(
             "Edit the attached file", "conversation-1", "user-1", "teams_personal", True,
             metadata={"attachmentsPrivate": True},
-            input_files=(GeneratedAttachment("original.txt", "text/plain", original),),
+            input_files=(spooled_input(directory.name, "original.txt", "text/plain", original),),
         )
         calls = []
 
@@ -1026,6 +1058,60 @@ class RuntimeAdapterTests(unittest.TestCase):
             "Agent User Teams collaboration is enabled",
             instructions,
         )
+
+    def test_simulator_chat_replaces_teams_outreach_only_when_simulator_is_the_agent365_chat(self):
+        request = AgentRequest(
+            prompt="Ask Eva for the report.", conversation_id="conversation-1", user_id="user-1",
+            source="teams_personal", must_answer=True,
+        )
+        teams = {"WORKIQ_TEAMS_MCP_URL": "http://127.0.0.1:18081/servers/workiq-teams", "USE_AGENTIC_AUTH": "true"}
+        shared = {
+            **teams,
+            "SIMULATOR_SERVICE_URL": "https://simulator.example",
+            "SIMULATOR_CHANNEL_CLIENT_ID": "channel-app",
+            "AGENT365_AGENT_IDENTITY_CLIENT_ID": "agent-identity",
+        }
+        standalone = {
+            **shared, "USE_AGENTIC_AUTH": "false", "CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTID": "agent-app",
+        }
+        outcomes = {}
+        for name, environment in (("teams", teams), ("shared", shared), ("standalone", standalone)):
+            with patch.dict(os.environ, environment, clear=True):
+                outcomes[name] = bridge_instructions(request)
+
+        self.assertIn("Use workiq-teams for one-to-one chats", outcomes["teams"])
+        self.assertNotIn("simulator-chat", outcomes["teams"])
+        self.assertIn("simulator-chat", outcomes["shared"])
+        self.assertIn("Never use workiq-teams to message people", outcomes["shared"])
+        self.assertNotIn("Use workiq-teams for one-to-one chats", outcomes["shared"])
+        self.assertNotIn("simulator-chat", outcomes["standalone"])
+        self.assertNotIn("workiq-teams", outcomes["standalone"])
+
+    def test_agent365_simulator_chat_runtime_gets_identity_chat_tools(self):
+        settings = {
+            "AGENT_RUNTIME_DISK_IMAGE_ID": "ready-disk-1",
+            "AGENT_RUNTIME_IMAGE": "registry.example/runtime@sha256:" + "a" * 64,
+            "AGENT365_TENANT_ID": "tenant-1",
+            "AGENT365_BLUEPRINT_CLIENT_ID": "blueprint-1",
+            "AGENT365_AGENT_IDENTITY_CLIENT_ID": "agent-identity-1",
+            "SIMULATOR_SERVICE_URL": "https://simulator.example/",
+            "SIMULATOR_CHANNEL_CLIENT_ID": "channel-app",
+        }
+        placement = {
+            "subscription_id": "sub-1", "resource_group": "rg-1", "sandbox_group": "sandbox-group-1",
+            "region": "swedencentral", "api_server_key": "api-key-1",
+        }
+        with patch.dict(os.environ, {}, clear=True):
+            shared = config_from_environment(settings, **placement).environment
+            without_identity = config_from_environment(
+                {key: value for key, value in settings.items() if not key.startswith("AGENT365_")}, **placement,
+            ).environment
+
+        self.assertEqual(shared["SIMULATOR_CHAT_MCP_URL"], "http://127.0.0.1:18083/mcp")
+        self.assertEqual(shared["SIMULATOR_CHAT_MCP_PORT"], "18083")
+        self.assertEqual(shared["SIMULATOR_SERVICE_URL"], "https://simulator.example")
+        self.assertEqual(shared["SIMULATOR_CHANNEL_CLIENT_ID"], "channel-app")
+        self.assertFalse(any(key.startswith("SIMULATOR_") for key in without_identity))
 
     def test_hermes_collective_learning_calls_secured_runtime_operations(self):
         calls: list[dict] = []

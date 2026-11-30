@@ -117,6 +117,17 @@ svg { flex-shrink: 0; }
 .message-bubble pre code { padding: 0; }
 .message-bubble blockquote { margin: 4px 0; border-left: 3px solid var(--purple); padding: 4px 10px; color: var(--muted); }
 .message-bubble h3 { font-size: 16px; margin: 4px 0; }
+.message-text h3:not(:first-child) { margin-top: 12px; }
+.message-text li { line-height: 20px; margin: 2px 0; }
+.message-text li > p { margin: 0; }
+.message-text hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
+.message-text table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 6px 0 8px; font-size: 13px; line-height: 18px; }
+.message-text th, .message-text td { border: 1px solid var(--border); padding: 5px 9px; vertical-align: top; }
+.message-text th { background: var(--surface); font-weight: 600; text-align: start; }
+.message-text tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.response-actions { display: flex; align-items: center; gap: 6px; margin: 6px -4px -3px; font-size: 12px; color: var(--muted); }
+.response-actions .copy-response { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 4px; color: var(--muted); }
+.response-actions .copy-response:hover, .response-actions .copy-response:focus-visible { background: var(--hover); color: var(--text); }
 .plain-message { white-space: pre-wrap; }
 .mention { color: var(--purple); font-weight: 400; }
 .deleted-message { color: var(--muted); font-style: italic; }
@@ -163,6 +174,13 @@ svg { flex-shrink: 0; }
 .composer:has(.pending-attachments) textarea { flex-basis: 100%; }
 .pending-attachments > span { display: flex; align-items: center; gap: 6px; font-size: 12px; border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; }
 .pending-attachments button { width: 20px; height: 20px; }
+.pending-thumbnail { width: 28px; height: 28px; object-fit: cover; border-radius: 3px; }
+.composer-actions > .upload-progress { display: flex; align-items: center; gap: 6px; margin-right: 6px; max-width: 280px; overflow: hidden; white-space: nowrap; }
+.upload-progress progress { width: 72px; height: 6px; accent-color: var(--purple); }
+.file-drop-zone { position: relative; }
+.drop-overlay { position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; gap: 8px; pointer-events: none; font-size: 16px; font-weight: 600; color: var(--purple); background: color-mix(in srgb, var(--surface) 82%, transparent); border: 2px dashed var(--purple); border-radius: 6px; }
+.file-card-image { display: block; width: 100%; height: 100%; object-fit: cover; }
+.reply-participants { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mention-suggestions { position: absolute; bottom: calc(100% + 6px); left: 0; min-width: 220px; max-height: 220px; overflow: auto; z-index: 5; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 16px #00000020; padding: 5px; }
 .mention-suggestions button { display: block; width: 100%; min-height: 34px; padding: 6px 10px !important; text-align: left; }
 .thread-pane { flex: 0 0 min(360px, 52%); min-width: 0; min-height: 0; border-left: 1px solid var(--border); display: flex; flex-direction: column; container-type: inline-size; }

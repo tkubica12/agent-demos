@@ -11,9 +11,12 @@ from bridge.interactions import (
     ACTION_CHOICE_FIELD,
     ACTION_TOKEN_FIELD,
     CARD_CONTENT_TYPE,
+    MAX_CARD_MESSAGE_BYTES,
+    SHORTENED_NOTE,
     decode_interaction_token,
     extract_interaction_request,
     interaction_action_data,
+    interaction_text,
     render_card,
     validate_interaction_spec,
 )
@@ -181,8 +184,107 @@ class InteractionTests(unittest.TestCase):
             "</ADAPTIVE_CARD_REQUEST>"
         )
 
-        self.assertEqual(visible, "Safe answer.")
+        self.assertEqual(visible, "Safe answer.\n\n**One**\n\n**Two**")
         self.assertIsNone(spec)
+
+    def test_over_limit_content_is_truncated_with_visible_note(self):
+        visible, spec = extract_interaction_request(
+            "Status report.\n<ADAPTIVE_CARD_REQUEST>"
+            + json.dumps(
+                {
+                    "kind": "display",
+                    "title": "T" * 200,
+                    "facts": [{"label": f"F{index}", "value": "v"} for index in range(30)],
+                    "table": {
+                        "columns": ["Item", "Detail"],
+                        "rows": [["Design", "x" * 450, "extra"], ["Build"]],
+                    },
+                }
+            )
+            + "</ADAPTIVE_CARD_REQUEST>"
+        )
+
+        self.assertEqual(visible, "Status report.")
+        self.assertTrue(spec["shortened"])
+        self.assertEqual(len(spec["title"]), 120)
+        self.assertTrue(spec["title"].endswith("\u2026"))
+        self.assertEqual(len(spec["facts"]), 20)
+        self.assertEqual(spec["table"]["rows"][0][1][-1], "\u2026")
+        self.assertEqual(spec["table"]["rows"][1], ["Build", ""])
+        activity, _ = render_card(
+            spec,
+            session_key="teams:personal:conversation-1",
+            user_id="user-1",
+            conversation_id="conversation-1",
+            text=visible,
+        )
+        self.assertIn(SHORTENED_NOTE, json.dumps(activity.attachments[0].content))
+        self.assertEqual(activity.text, "Status report.")
+
+    def test_large_card_is_trimmed_to_teams_message_budget(self):
+        spec = validate_interaction_spec(
+            {
+                "kind": "display",
+                "title": "Inventory",
+                "summary": "s" * 2_000,
+                "sections": [{"heading": f"H{index}", "text": "t" * 2_000} for index in range(8)],
+                "table": {
+                    "columns": [f"C{index}" for index in range(6)],
+                    "rows": [["c" * 300] * 6 for _ in range(25)],
+                },
+            }
+        )
+        self.assertFalse(spec["shortened"])
+
+        activity, _ = render_card(
+            spec,
+            session_key="teams:personal:conversation-1",
+            user_id="user-1",
+            conversation_id="conversation-1",
+            text="Visible answer.",
+        )
+
+        card = activity.attachments[0].content
+        size = len(json.dumps(card, ensure_ascii=False).encode("utf-8")) + len(activity.text)
+        self.assertLessEqual(size, MAX_CARD_MESSAGE_BYTES)
+        self.assertEqual(card["body"][-1]["text"], SHORTENED_NOTE)
+        self.assertEqual(len(spec["table"]["rows"]), 25)
+
+    def test_unrenderable_card_degrades_to_visible_text(self):
+        issues = []
+        visible, spec = extract_interaction_request(
+            "Pick one.\n<ADAPTIVE_CARD_REQUEST>"
+            + json.dumps(
+                {
+                    "kind": "choice",
+                    "title": "Next step",
+                    "summary": "Only one option was offered.",
+                    "choices": [{"id": "go", "label": "Go"}],
+                }
+            )
+            + "</ADAPTIVE_CARD_REQUEST>",
+            issues=issues,
+        )
+
+        self.assertIsNone(spec)
+        self.assertEqual(issues, ["Interactive cards require at least two choices."])
+        self.assertEqual(
+            visible,
+            "Pick one.\n\n**Next step**\n\nOnly one option was offered.\n\nReply with one of: Go.",
+        )
+
+    def test_card_that_cannot_fit_raises_for_text_fallback(self):
+        spec = validate_interaction_spec({"kind": "display", "title": "Too much context"})
+
+        with self.assertRaisesRegex(ValueError, "Teams message size limit"):
+            render_card(
+                spec,
+                session_key="teams:personal:conversation-1",
+                user_id="user-1",
+                conversation_id="conversation-1",
+                text="x" * MAX_CARD_MESSAGE_BYTES,
+            )
+        self.assertIn("**Too much context**", interaction_text(spec))
 
     def test_confirm_rejects_model_authored_choices(self):
         with self.assertRaisesRegex(

@@ -327,13 +327,16 @@ test("C05 Unicode picker, six required/arbitrary reactions, live names/counts/to
   await clip;
 });
 
-test("C06 channel/chat 25MB boundary, oversized rejection, cards/Shared, downloaded hashes and outsider denial", async ({ people }) => {
+test("C06 channel/chat configured size boundary, oversized rejection, cards/Shared, downloaded hashes and outsider denial", async ({ people }) => {
   const { owner, member } = people;
   const { cid } = await setupTeam(owner, member);
   const chat = await createChat(owner, [await identity("member")]);
   await expect(member.locator(`[data-conversation-id="${chat.conversationId}"]`)).toBeVisible();
   const results = [];
-  const bytes = Buffer.alloc(25 * 1024 * 1024);
+  const limit = (await (await fetch(`${url}/api/config`)).json()).maxFileBytes;
+  expect(limit).toBe(Number(process.env.TSIM_MAX_FILE_BYTES));
+  const limitText = `${Number((limit / 1024 / 1024).toFixed(1))} MB`;
+  const bytes = Buffer.alloc(limit);
   for (let offset = 0; offset < bytes.length; offset++) bytes[offset] = offset % 251;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   for (const [kind, conversationId] of [["channel", cid], ["chat", chat.conversationId]]) {
@@ -346,7 +349,7 @@ test("C06 channel/chat 25MB boundary, oversized rejection, cards/Shared, downloa
     await composer.getByLabel("Upload attachment").setInputFiles({ name, mimeType: "application/octet-stream", buffer: bytes });
     const upload = await uploaded;
     expect(upload.status()).toBe(201);
-    // Edge evicts CDP response bodies when the preceding upload is 25 MB.
+    // Edge evicts CDP response bodies when the preceding upload is large.
     // Obtain persisted metadata through the real authenticated API, not an inspector cache.
     const file = (await ok("owner", `/conversations/${enc(conversationId)}/files`)).find((item) => item.name === name);
     expect(file).toBeTruthy();
@@ -381,16 +384,16 @@ test("C06 channel/chat 25MB boundary, oversized rejection, cards/Shared, downloa
     results.push({ kind, bytes: bytes.length, sha256, fileId: file.id, uiDownload: true,
       sharedFiles: sharedVisible, nosniff: true, attachment: true, outsiderStatus: 403 });
   }
-  const tooLarge = Buffer.alloc(25 * 1024 * 1024 + 1, 120);
+  const tooLarge = Buffer.alloc(limit + 1, 120);
   await owner.getByTestId("composer").getByLabel("Upload attachment").setInputFiles({
     name: "too-large.bin", mimeType: "application/octet-stream", buffer: tooLarge,
   });
-  await expect(owner.getByRole("alert")).toContainText("25 MB or smaller");
+  await expect(owner.getByRole("alert")).toContainText(`too-large.bin is too large. Files must be ${limitText} or smaller.`);
   const form = new FormData();
   form.append("file", new Blob([tooLarge]), "too-large-api.bin");
   const rejected = await api("owner", `/conversations/${enc(cid)}/files`, "POST", undefined, form);
   expect(rejected.status).toBe(413);
-  expect(rejected.body.detail).toMatch(/25 MB/);
+  expect(rejected.body.detail).toBe(`File exceeds the ${limitText} (${limit} bytes) limit`);
   await metric("c06-files", { uploads: results, limitBytes: bytes.length, oversizedBytes: tooLarge.length,
     uiIntelligibleRejection: true, apiOversizedStatus: rejected.status });
 });
@@ -535,6 +538,137 @@ test("C07 five payloads in actual message/team/file UI never execute; CSP and sa
     observedDialogs: 0, executionConsoleMarkers: 0, csp: root.headers()["content-security-policy"],
     idpGuards: "tests/test_auth.py::test_real_auth_default_and_production_guards executed by runner",
     excludedChecks: ["dependency audit and repository secret scan are parent-owned"] });
+});
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const PASTED_NAME = /^pasted-image-\d{8}-\d{6}\.png$/;
+const transfer = (page, files) => page.evaluateHandle((files) => {
+  const data = new DataTransfer();
+  for (const file of files) {
+    data.items.add(new File([Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0))], file.name, { type: file.type }));
+  }
+  return data;
+}, files);
+async function dropFiles(page, zone, files) {
+  const data = await transfer(page, files);
+  await zone.dispatchEvent("dragenter", { dataTransfer: data });
+  await expect(zone.getByTestId("drop-overlay")).toBeVisible();
+  await zone.dispatchEvent("dragover", { dataTransfer: data });
+  await zone.dispatchEvent("drop", { dataTransfer: data });
+  await expect(zone.getByTestId("drop-overlay")).toHaveCount(0);
+}
+async function pasteFiles(page, textbox, files) {
+  const data = await transfer(page, files);
+  await textbox.evaluate((element, clipboardData) => element.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true })), data);
+}
+async function sendPending(page, composer, names) {
+  for (const name of names) await expect(composer.locator(".pending-attachments")).toContainText(name);
+  const response = page.waitForResponse((response) => response.request().method() === "POST" &&
+    /\/conversations\/[^/]+\/messages$/.test(new URL(response.url()).pathname));
+  await composer.getByRole("button", { name: "Send message", exact: true }).click();
+  const result = await response;
+  expect(result.status()).toBe(201);
+  return result.json();
+}
+
+test("C09 group chat threads: reply in thread, root summary, replies hidden from timeline, no 1:1 threads", async ({ people }) => {
+  const { owner, member, admin } = people;
+  const ownerName = (await identity("owner")).displayName;
+  const memberName = (await identity("member")).displayName;
+  const group = await createChat(owner, [await identity("member"), await identity("admin")], unique("Thread group"));
+  await navigate(member, group.conversationId);
+  await navigate(admin, group.conversationId);
+  const root = await send(owner, "Group thread root", "Type a message");
+  const ownerRoot = message(owner, root.id);
+  await ownerRoot.locator(".message-content").hover();
+  await ownerRoot.getByRole("button", { name: "Reply in thread", exact: true }).click();
+  const pane = owner.getByRole("complementary", { name: "Thread" });
+  await expect(pane.locator(".thread-title")).toHaveText("Group thread root");
+  const reply = await send(owner, "Group thread reply", "Reply in thread");
+  expect(reply.threadId).toBe(root.id);
+  expect(reply.replyToId).toBe(root.id);
+  await expect(owner.getByTestId("thread-messages").locator(`[data-message-id="${reply.id}"]`)).toBeVisible();
+  const memberRoot = member.getByTestId("messages").locator(`[data-message-id="${root.id}"]`);
+  await expect(memberRoot.getByRole("button", { name: "Open 1 replies" }).locator(".reply-participants"))
+    .toHaveText(`from ${ownerName}`);
+  await expect(member.getByTestId("messages").locator(`[data-message-id="${reply.id}"]`)).toHaveCount(0);
+  await memberRoot.getByRole("button", { name: "Open 1 replies" }).click();
+  await expect(member.getByTestId("thread-messages").locator(`[data-message-id="${reply.id}"]`)).toBeVisible();
+  const memberReply = await send(member, "Member group thread reply", "Reply in thread");
+  expect(memberReply.threadId).toBe(root.id);
+  const adminRoot = admin.getByTestId("messages").locator(`[data-message-id="${root.id}"]`);
+  await expect(adminRoot.getByRole("button", { name: "Open 2 replies" }).locator(".reply-participants"))
+    .toHaveText(`from ${ownerName}, ${memberName}`);
+  await expect(admin.getByTestId("messages").locator(`[data-message-id="${memberReply.id}"]`)).toHaveCount(0);
+  const topLevel = await send(admin, "Group top-level after thread", "Type a message");
+  expect(topLevel.threadId).toBeNull();
+  await expect(message(member, topLevel.id)).toBeVisible();
+  const stored = await ok("admin", `/conversations/${enc(group.conversationId)}/messages`);
+  const byId = Object.fromEntries(stored.map((item) => [item.id, item]));
+  expect([byId[root.id].threadId, byId[reply.id].threadId, byId[memberReply.id].threadId, byId[topLevel.id].threadId])
+    .toEqual([null, root.id, root.id, null]);
+  const personal = await createChat(owner, [await identity("admin")]);
+  expect(personal.conversationType).toBe("personal");
+  const direct = await send(owner, "Personal chats have no threads", "Type a message");
+  await message(owner, direct.id).locator(".message-content").hover();
+  await expect(message(owner, direct.id).getByRole("button", { name: "Reply in thread", exact: true })).toBeDisabled();
+  const refused = await api("owner", `/conversations/${enc(personal.conversationId)}/messages`, "POST",
+    { text: "no thread", textFormat: "plain", replyToId: direct.id });
+  expect(refused.status).toBe(422);
+  await metric("c09-group-threads", { conversationId: group.conversationId, rootId: root.id,
+    replies: [reply.id, memberReply.id], liveSummaryForOtherMembers: true, repliesHiddenFromTimeline: true,
+    personalThreadRejected: refused.status });
+});
+
+test("C10 drag-and-drop and clipboard paste attach files and images in channel, group chat and thread", async ({ people }) => {
+  const { owner, member } = people;
+  const document = { name: "dropped-notes.txt", type: "text/plain", base64: Buffer.from("Dropped notes").toString("base64") };
+  const image = { name: "diagram.png", type: "image/png", base64: PNG };
+  const { cid } = await setupTeam(owner, member);
+  const channelComposer = owner.getByTestId("composer");
+  await pasteFiles(owner, channelComposer.getByRole("textbox", { name: "Message in channel", exact: true }), [document]);
+  const channelPaste = await sendPending(owner, channelComposer, [document.name]);
+  expect(channelPaste.conversationId).toBe(cid);
+  expect(channelPaste.attachments.map((file) => file.name)).toEqual([document.name]);
+  await expect(message(member, channelPaste.id).getByTestId("file-card")).toContainText(document.name);
+  const group = await createChat(owner, [await identity("member"), await identity("admin")], unique("Drop group"));
+  await navigate(member, group.conversationId);
+  const section = owner.locator(".conversation-section");
+  const composer = section.getByTestId("composer");
+  await dropFiles(owner, section, [document, image]);
+  await expect(composer.locator(".pending-attachments img.pending-thumbnail")).toHaveCount(1);
+  const dropped = await sendPending(owner, composer, [document.name, image.name]);
+  expect(dropped.attachments.map((file) => [file.name, file.contentType]).sort())
+    .toEqual([[image.name, "image/png"], [document.name, "text/plain"]].sort());
+  const droppedCard = message(member, dropped.id).getByTestId("file-card").filter({ hasText: image.name });
+  await expect(droppedCard.getByTestId("file-card-image")).toBeVisible();
+  await pasteFiles(owner, composer.getByRole("textbox", { name: "Type a message", exact: true }),
+    [{ name: "image.png", type: "image/png", base64: PNG }]);
+  const pastedChip = composer.locator(".pending-attachments > span");
+  await expect(pastedChip).toHaveCount(1);
+  await expect(pastedChip).toHaveAttribute("data-content-type", "image/png");
+  await expect(pastedChip.locator("img.pending-thumbnail")).toBeVisible();
+  const pastedName = (await pastedChip.getByRole("button").getAttribute("aria-label")).replace("Remove attachment ", "");
+  expect(pastedName).toMatch(PASTED_NAME);
+  const pasted = await sendPending(owner, composer, [pastedName]);
+  expect(pasted.attachments).toHaveLength(1);
+  expect(pasted.attachments[0].name).toBe(pastedName);
+  expect(pasted.attachments[0].contentType).toBe("image/png");
+  const pastedFile = await api("member", `/files/${pasted.attachments[0].id}/content`);
+  expect(pastedFile.status).toBe(200);
+  expect(pastedFile.headers["content-type"]).toBe("image/png");
+  expect(pastedFile.body.equals(Buffer.from(PNG, "base64"))).toBe(true);
+  await message(owner, pasted.id).locator(".message-content").hover();
+  await message(owner, pasted.id).getByRole("button", { name: "Reply in thread", exact: true }).click();
+  const pane = owner.getByRole("complementary", { name: "Thread" });
+  await dropFiles(owner, pane, [image]);
+  await expect(composer.locator(".pending-attachments")).toHaveCount(0);
+  const threadReply = await sendPending(owner, pane.getByTestId("composer"), [image.name]);
+  expect(threadReply.threadId).toBe(pasted.id);
+  expect(threadReply.attachments.map((file) => file.contentType)).toEqual(["image/png"]);
+  await metric("c10-drop-paste", { groupDrop: dropped.attachments.length, pastedImage: pasted.attachments[0].name,
+    threadDrop: threadReply.id, channelPaste: channelPaste.id });
 });
 
 test("C08 export ALL E2E messages/replies/edits and 100% locked Activity model/shape validation", async () => {

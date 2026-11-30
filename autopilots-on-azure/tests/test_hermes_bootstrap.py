@@ -108,12 +108,15 @@ class HermesBootstrapTests(unittest.TestCase):
             "mcp_servers": {
                 **{name: {"url": "http://stale-m365/mcp"} for name in start_hermes.WORKIQ_MCP_ENVIRONMENTS},
                 "m365-collaboration": {"url": "http://stale-m365/mcp"},
+                "simulator-chat": {"url": "http://stale-m365/mcp"},
                 "role-server": {"url": "https://role.example/mcp"},
             },
         }
         stale_urls = {
             name: "http://stale-m365/mcp"
-            for name in (*start_hermes.WORKIQ_MCP_ENVIRONMENTS.values(), "M365_COLLABORATION_MCP_URL")
+            for name in (
+                *start_hermes.WORKIQ_MCP_ENVIRONMENTS.values(), "M365_COLLABORATION_MCP_URL", "SIMULATOR_CHAT_MCP_URL",
+            )
         }
         for environment in (
             {},
@@ -143,6 +146,7 @@ class HermesBootstrapTests(unittest.TestCase):
                 self.assertIn("USE_AGENTIC_AUTH=false", environment_file)
                 self.assertIsNone(start_hermes.start_agent_mcp_proxy())
                 self.assertIsNone(start_hermes.start_m365_collaboration_mcp())
+                self.assertIsNone(start_hermes.start_simulator_chat_mcp())
                 process.assert_not_called()
         self.assertIn("workiq-mail", inherited["mcp_servers"])
 
@@ -151,6 +155,9 @@ class HermesBootstrapTests(unittest.TestCase):
             **dict.fromkeys(AGENT_IDENTITY_ENVIRONMENTS, "agent365-id"),
             "WORKIQ_MAIL_MCP_URL": "http://127.0.0.1:18081/servers/workiq-mail",
             "M365_COLLABORATION_MCP_URL": "http://127.0.0.1:18082/mcp",
+            "SIMULATOR_CHAT_MCP_URL": "http://127.0.0.1:18083/mcp",
+            "SIMULATOR_SERVICE_URL": "https://simulator.example",
+            "SIMULATOR_CHANNEL_CLIENT_ID": "channel-app",
             "AGENT_MCP_SERVERS_JSON": '{"workiq-mail": {}}',
         }
         with (
@@ -170,7 +177,14 @@ class HermesBootstrapTests(unittest.TestCase):
             self.assertIn("WORKIQ_MAIL_MCP_URL=" + environment["WORKIQ_MAIL_MCP_URL"], environment_file)
             self.assertIs(start_hermes.start_agent_mcp_proxy(), process.return_value)
             self.assertIs(start_hermes.start_m365_collaboration_mcp(), process.return_value)
-            self.assertEqual(process.call_count, 2)
+            self.assertEqual(config["mcp_servers"]["simulator-chat"]["url"], environment["SIMULATOR_CHAT_MCP_URL"])
+            self.assertIn("SIMULATOR_CHAT_MCP_URL=" + environment["SIMULATOR_CHAT_MCP_URL"], environment_file)
+            self.assertIs(start_hermes.start_simulator_chat_mcp(), process.return_value)
+            self.assertEqual(process.call_count, 3)
+            self.assertEqual(process.call_args.args[0][1:], ["-m", "autopilots_identity.simulator_chat_mcp"])
+            with patch.dict(os.environ, {"SIMULATOR_CHANNEL_CLIENT_ID": ""}):
+                with self.assertRaisesRegex(ValueError, "SIMULATOR_CHANNEL_CLIENT_ID"):
+                    start_hermes.start_simulator_chat_mcp()
 
     def test_autopilots_plugin_cannot_be_silently_disabled(self):
         with self.assertRaisesRegex(ValueError, "autopilots plugin must not be disabled"):
@@ -200,6 +214,17 @@ class HermesBootstrapTests(unittest.TestCase):
         self.assertFalse(config["updates"]["check"])
         self.assertFalse(config["security"]["allow_lazy_installs"])
         self.assertEqual(config["gateway"]["platforms"]["api_server"]["host"], "127.0.0.1")
+
+    def test_teams_markdown_hint_replaces_native_plain_text_api_server_hint(self):
+        persisted = {"platform_hints": {"api_server": {"append": "Role addendum."}, "slack": "Keep."}}
+        with tempfile.TemporaryDirectory() as directory:
+            config = start_hermes.hermes_config(Path(directory), persisted)
+        hint = config["platform_hints"]["api_server"]
+        self.assertEqual(hint["replace"], start_hermes.TEAMS_RESPONSE_HINT)
+        self.assertEqual(hint["append"], "Role addendum.")
+        self.assertEqual(config["platform_hints"]["slack"], "Keep.")
+        self.assertIn("render as markdown", hint["replace"])
+        self.assertNotIn("plain text", hint["replace"].lower())
 
     def test_disabled_scheduling_drops_a_persisted_service_bus_provider(self):
         persisted = {"cron": {"provider": "azure", "mirror_delivery": False, "misfire_grace_minutes": 5}}

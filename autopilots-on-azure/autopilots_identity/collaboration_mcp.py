@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from functools import cache
@@ -26,7 +27,11 @@ from .tokens import AgentIdentityTokenProvider
 
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
-MAX_OFFICE_FILE_BYTES = 50 * 1024 * 1024
+MAX_OFFICE_FILE_BYTES = 250_000_000
+OFFICE_FILE_LIMIT_MESSAGE = (
+    "Office collaboration files are limited to 250 MB, the Microsoft Graph single-request upload limit."
+)
+OFFICE_FILE_CHUNK_BYTES = 1024 * 1024
 PENDING_PUBLISH_TTL_SECONDS = 60 * 60
 PENDING_PUBLISH_JANITOR_SECONDS = 60
 PENDING_PUBLISH_MANIFEST = "pending-publish.json"
@@ -555,29 +560,44 @@ async def collaboration_lifespan(_: FastMCP):
             await janitor
 
 
+def office_file_size(path: Path) -> int:
+    size = path.stat().st_size
+    if size > MAX_OFFICE_FILE_BYTES:
+        raise ValueError(OFFICE_FILE_LIMIT_MESSAGE)
+    return size
+
+
+async def office_file_chunks(path: Path) -> AsyncIterator[bytes]:
+    with path.open("rb") as handle:
+        while chunk := handle.read(OFFICE_FILE_CHUNK_BYTES):
+            yield chunk
+
+
 async def graph_request(
     method: str,
     path: str,
     *,
     json_body: object | None = None,
-    content: bytes | None = None,
+    content: bytes | Path | None = None,
     headers: dict[str, str] | None = None,
     follow_redirects: bool = False,
 ) -> httpx.Response:
     token = await graph_token()
+    request_headers = {"Authorization": f"Bearer {token}", **(headers or {})}
+    body: bytes | AsyncIterator[bytes] | None = content if not isinstance(content, Path) else None
+    if isinstance(content, Path):
+        request_headers["Content-Length"] = str(office_file_size(content))
+        body = office_file_chunks(content)
     async with httpx.AsyncClient(
-        timeout=120,
+        timeout=httpx.Timeout(120, write=600),
         follow_redirects=follow_redirects,
     ) as client:
         response = await client.request(
             method,
             f"{GRAPH_BASE_URL}{path}",
-            headers={
-                "Authorization": f"Bearer {token}",
-                **(headers or {}),
-            },
+            headers=request_headers,
             json=json_body,
-            content=content,
+            content=body,
         )
     response.raise_for_status()
     return response
@@ -610,35 +630,40 @@ def drive_coordinates(item: dict) -> tuple[str, str]:
     return drive_id, item_id
 
 
-async def download_drive_item(item: dict) -> bytes:
-    size = int(item.get("size") or 0)
-    if size > MAX_OFFICE_FILE_BYTES:
-        raise ValueError(
-            f"Office collaboration files are limited to {MAX_OFFICE_FILE_BYTES} bytes."
-        )
+async def stream_drive_item(item: dict, write: Callable[[bytes], object]) -> int:
+    if int(item.get("size") or 0) > MAX_OFFICE_FILE_BYTES:
+        raise ValueError(OFFICE_FILE_LIMIT_MESSAGE)
     drive_id, item_id = drive_coordinates(item)
-    response = await graph_request(
-        "GET",
-        f"/drives/{quote(drive_id, safe='')}/items/{quote(item_id, safe='')}/content",
-        follow_redirects=True,
-    )
-    data = response.content
-    if len(data) > MAX_OFFICE_FILE_BYTES:
-        raise ValueError(
-            f"Office collaboration files are limited to {MAX_OFFICE_FILE_BYTES} bytes."
-        )
-    return data
+    token = await graph_token()
+    received = 0
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, read=600), follow_redirects=True) as client:
+        async with client.stream(
+            "GET",
+            f"{GRAPH_BASE_URL}/drives/{quote(drive_id, safe='')}/items/{quote(item_id, safe='')}/content",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes(OFFICE_FILE_CHUNK_BYTES):
+                received += len(chunk)
+                if received > MAX_OFFICE_FILE_BYTES:
+                    raise ValueError(OFFICE_FILE_LIMIT_MESSAGE)
+                write(chunk)
+    return received
+
+
+async def download_drive_item(item: dict) -> bytes:
+    data = bytearray()
+    await stream_drive_item(item, data.extend)
+    return bytes(data)
 
 
 async def upload_drive_item(
     item: dict,
-    data: bytes,
+    data: bytes | Path,
     expected_etag: str,
 ) -> dict:
-    if len(data) > MAX_OFFICE_FILE_BYTES:
-        raise ValueError(
-            f"Office collaboration files are limited to {MAX_OFFICE_FILE_BYTES} bytes."
-        )
+    if (office_file_size(data) if isinstance(data, Path) else len(data)) > MAX_OFFICE_FILE_BYTES:
+        raise ValueError(OFFICE_FILE_LIMIT_MESSAGE)
     current_etag = str(item.get("eTag") or "")
     if not expected_etag or current_etag != expected_etag:
         raise SourceChangedError(
@@ -1155,7 +1180,7 @@ async def upload_agent_results_copy(
             f"/{quote(copy_name, safe='')}:/content"
             "?@microsoft.graph.conflictBehavior=rename"
         ),
-        content=target.read_bytes(),
+        content=target,
         headers={"Content-Type": content_type},
     )
     payload = response.json()
@@ -1353,20 +1378,20 @@ async def get_office_file_metadata(sharing_url: str) -> dict:
 async def download_office_file(sharing_url: str) -> dict:
     """Download a shared Office file into the private local collaboration workspace."""
     item = await drive_item(sharing_url)
-    data = await download_drive_item(item)
     name = Path(str(item.get("name") or "office-file")).name
     target = collaboration_workspace() / secrets.token_hex(12) / name
     target.parent.mkdir(parents=True, exist_ok=False)
-    target.write_bytes(data)
     try:
+        with target.open("wb") as handle:
+            size = await stream_drive_item(item, handle.write)
         baseline = write_openxml_baseline(target)
-    except Exception:
+    except BaseException:
         remove_private_workdir(target.parent)
         raise
     return {
         "localPath": str(target),
         "name": name,
-        "size": len(data),
+        "size": size,
         "expectedETag": str(item.get("eTag") or ""),
         "webUrl": str(item.get("webUrl") or sharing_url),
         "lastModifiedBy": item.get("lastModifiedBy"),
@@ -1387,10 +1412,9 @@ async def upload_office_file(
     path = safe_local_path(local_path)
     if not path.is_file():
         raise ValueError("The local Office file does not exist.")
-    data = path.read_bytes()
     item = await drive_item(sharing_url)
     try:
-        return await upload_drive_item(item, data, expected_etag)
+        return await upload_drive_item(item, path, expected_etag)
     except SourceChangedError as exc:
         return {
             "status": "source_changed",
@@ -1515,7 +1539,7 @@ async def patch_word_text(
         try:
             uploaded = await upload_drive_item(
                 item,
-                target.read_bytes(),
+                target,
                 str(item.get("eTag") or ""),
             )
         except SourceChangedError as exc:
@@ -1618,7 +1642,7 @@ async def retry_pending_office_publish(
     try:
         uploaded = await upload_drive_item(
             item,
-            target.read_bytes(),
+            target,
             expected_etag,
         )
     except SourceChangedError as exc:

@@ -7,6 +7,34 @@ from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
 
 
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+MULTIPART_OVERHEAD = 64 * 1024
+
+
+def too_large(limit, subject="File"):
+    return HTTPException(413, f"{subject} exceeds the {limit / (1024 * 1024):g} MB ({limit} bytes) limit")
+
+
+def sniff_image(head):
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def content_type(declared, head):
+    """Image types come from the file signature so agents can rely on them; other types stay as declared."""
+    sniffed = sniff_image(head)
+    if sniffed:
+        return sniffed
+    return "application/octet-stream" if declared in IMAGE_TYPES else declared
+
+
 def file_metadata(name, mime):
     if not isinstance(name, str) or not 1 <= len(name) <= 255 or any(
         ord(c) < 32 or ord(c) == 127 for c in name
@@ -14,13 +42,13 @@ def file_metadata(name, mime):
         raise HTTPException(422, "Invalid filename")
     if not isinstance(mime, str) or not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+", mime):
         mime = "application/octet-stream"
-    return name, mime
+    return name, mime.lower()
 
 
 def store_bytes(storage, file_id, payload, limit, name, mime):
     name, mime = file_metadata(name, mime)
     if len(payload) > limit:
-        raise HTTPException(413, "File exceeds the 25 MB (26214400 bytes) limit")
+        raise too_large(limit)
     try:
         with storage.begin(file_id) as output:
             for start in range(0, len(payload), 256 * 1024):
@@ -29,22 +57,26 @@ def store_bytes(storage, file_id, payload, limit, name, mime):
     except BaseException:
         storage.discard(file_id)
         raise
-    return {"name": name, "size": len(payload), "content_type": mime,
+    return {"name": name, "size": len(payload), "content_type": content_type(mime, payload[:12]),
             "sha256": hashlib.sha256(payload).hexdigest()}
 
 
 async def receive_file(request: Request, storage, file_id, limit):
-    content_type = request.headers.get("content-type", "")
-    media_type, options = parse_options_header(content_type)
+    content_type_header = request.headers.get("content-type", "")
+    media_type, options = parse_options_header(content_type_header)
     boundary = options.get(b"boundary")
     if media_type != b"multipart/form-data" or not boundary or len(boundary) > 200:
         raise HTTPException(422, "Use multipart/form-data with a file field")
+    declared_length = request.headers.get("content-length", "")
+    if declared_length.isdigit() and int(declared_length) > limit + MULTIPART_OVERHEAD:
+        raise too_large(limit)
     size = 0
     total = 0
     parts = 0
     finished = False
     name = None
     mime = "application/octet-stream"
+    head = bytearray()
     headers = {}
     header_name = bytearray()
     header_value = bytearray()
@@ -94,7 +126,9 @@ async def receive_file(request: Request, storage, file_id, limit):
         nonlocal size
         size += end - start
         if size > limit:
-            raise HTTPException(413, "File exceeds the 25 MB (26214400 bytes) limit")
+            raise too_large(limit)
+        if len(head) < 12:
+            head.extend(data[start:min(end, start + 12 - len(head))])
         output.write(data[start:end])
         digest.update(data[start:end])
 
@@ -110,15 +144,16 @@ async def receive_file(request: Request, storage, file_id, limit):
     try:
         async for chunk in request.stream():
             total += len(chunk)
-            if total > limit + 64 * 1024:
-                raise HTTPException(413, "File exceeds the 25 MB (26214400 bytes) limit")
+            if total > limit + MULTIPART_OVERHEAD:
+                raise too_large(limit)
             parser.write(chunk)
         parser.finalize()
         if not finished or name is None or parts != 1:
             raise HTTPException(422, "Incomplete multipart file")
         output.close()
         storage.complete(file_id)
-        return {"name": name, "size": size, "content_type": mime, "sha256": digest.hexdigest()}
+        return {"name": name, "size": size, "content_type": content_type(mime, bytes(head)),
+                "sha256": digest.hexdigest()}
     except MultipartParseError:
         output.close()
         storage.discard(file_id)

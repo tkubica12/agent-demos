@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type ChangeEvent, type ClipboardEvent, type Ref } from "react";
 import {
   Add20Regular, ArrowUpload20Regular, Attach20Regular, Cloud20Regular, CodeBlock20Regular, Delete20Regular,
   Emoji20Regular, Link20Regular, MoreHorizontal20Regular, Send20Regular, TextBold20Regular,
@@ -8,24 +8,35 @@ import {
 import { Popover, PopoverSurface, PopoverTrigger } from "@fluentui/react-components";
 import { Emoji, EmojiPicker } from "./emoji";
 import { ApiError, type Api, type FileItem, type Mention, type Message, type User } from "./api";
+import { clipboardFiles, oversizeMessage, previewableImage } from "./attachments";
 
 type Target = { conversationId: string; createConversation?: never }
   | { conversationId?: never; createConversation: () => Promise<string> };
+type Pending = FileItem & { preview?: string };
+type Progress = { name: string; position: number; count: number; loaded: number; total: number };
+export type ComposerHandle = { addFiles: (files: File[]) => void };
 
-export function Composer({ api, conversationId, createConversation, disabled, label, users, replyToId, onSent, onError, onDraft }: {
-  api: Api; label: string; users: User[]; replyToId?: string; disabled?: boolean;
+export function Composer({ ref, api, conversationId, createConversation, disabled, label, users, replyToId, maxFileBytes,
+  onSent, onError, onDraft }: {
+  ref?: Ref<ComposerHandle>; api: Api; label: string; users: User[]; replyToId?: string; disabled?: boolean;
+  maxFileBytes?: number;
   onSent: (message: Message) => void; onError: (error: unknown) => void; onDraft?: (text: string) => void;
 } & Target) {
   const [text, setText] = useState("");
   const [formatting, setFormatting] = useState(false);
   const [sending, setSending] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [attachments, setAttachments] = useState<FileItem[]>([]);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [attachments, setAttachments] = useState<Pending[]>([]);
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [attachmentMenu, setAttachmentMenu] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const uploadingRef = useRef(false);
+  const previews = useRef(new Set<string>());
+  const uploading = progress !== null;
+  useImperativeHandle(ref, () => ({ addFiles: (files) => void addFiles(files) }));
+  useEffect(() => () => { for (const url of previews.current) URL.revokeObjectURL(url); }, []);
 
   function update(value: string) {
     setText(value);
@@ -80,19 +91,44 @@ export function Composer({ api, conversationId, createConversation, disabled, la
     }
     finally { setSending(false); }
   }
-  async function upload(file: File) {
+  async function addFiles(files: File[]) {
+    if (!files.length) return;
     if (!conversationId) { onError(new Error("Start the conversation before uploading attachments.")); return; }
-    if (file.size > 25 * 1024 * 1024) { onError(new Error("Files must be 25 MB or smaller.")); return; }
-    setUploading(true);
+    if (uploadingRef.current) { onError(new Error("Wait for the current upload to finish.")); return; }
+    const rejected = files.map((file) => oversizeMessage(file, maxFileBytes)).filter(Boolean);
+    const accepted = files.filter((file) => !oversizeMessage(file, maxFileBytes));
+    uploadingRef.current = true;
     try {
-      const uploaded = await api.upload(conversationId, file);
-      setAttachments((current) => [...current, uploaded]);
-      setAttachmentMenu(false);
-    } catch (error) { onError(error); }
-    finally {
-      setUploading(false);
+      for (const [index, file] of accepted.entries()) {
+        const step = { name: file.name, position: index + 1, count: accepted.length };
+        setProgress({ ...step, loaded: 0, total: file.size });
+        try {
+          const uploaded: Pending = await api.upload(conversationId, file,
+            (loaded, total) => setProgress({ ...step, loaded, total }));
+          if (previewableImage(uploaded)) {
+            uploaded.preview = URL.createObjectURL(file);
+            previews.current.add(uploaded.preview);
+          }
+          setAttachments((current) => [...current, uploaded]);
+          setAttachmentMenu(false);
+        } catch (error) { onError(error); }
+      }
+      if (rejected.length) onError(new Error(rejected.join(" ")));
+    } finally {
+      uploadingRef.current = false;
+      setProgress(null);
       if (fileInput.current) fileInput.current.value = "";
     }
+  }
+  function pasted(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = Array.from(event.clipboardData.files);
+    if (!files.length || event.clipboardData.getData("text/plain").trim()) return;
+    event.preventDefault();
+    void addFiles(clipboardFiles(files));
+  }
+  function removeAttachment(file: Pending) {
+    if (file.preview) { URL.revokeObjectURL(file.preview); previews.current.delete(file.preview); }
+    setAttachments((current) => current.filter((item) => item.id !== file.id));
   }
   return <div className={`composer ${formatting ? "expanded" : ""} ${replyToId ? "thread-composer" : ""}`} data-testid="composer">
     {replyToId && <div className="send-target"><strong>Send to:</strong> thread only</div>}
@@ -115,7 +151,7 @@ export function Composer({ api, conversationId, createConversation, disabled, la
       <button aria-label="More formatting" disabled><MoreHorizontal20Regular /></button>
       <button aria-label="Discard draft" className="discard-draft" onClick={() => { update(""); setAttachments([]); setMentions([]); }}><Delete20Regular /></button>
     </div>}
-    <textarea ref={input} aria-label={label} placeholder={label} value={text} onChange={changed}
+    <textarea ref={input} aria-label={label} placeholder={label} value={text} onChange={changed} onPaste={pasted}
       onKeyDown={(event) => {
         if (event.key === "Escape") setMentionQuery(null);
         if (event.key === "Enter" && !event.shiftKey && !formatting && mentionQuery === null) {
@@ -127,10 +163,14 @@ export function Composer({ api, conversationId, createConversation, disabled, la
         <button key={user.id} role="option" aria-selected={false} onClick={() => mention(user)}>{user.displayName}</button>)}
     </div>}
     {attachments.length > 0 && <div className="pending-attachments">{attachments.map((file) =>
-      <span key={file.id}>{file.name}<button aria-label={`Remove attachment ${file.name}`}
-        onClick={() => setAttachments((current) => current.filter((item) => item.id !== file.id))}>×</button></span>)}</div>}
+      <span key={file.id} data-content-type={file.contentType}>
+        {file.preview && <img className="pending-thumbnail" src={file.preview} alt="" />}{file.name}
+        <button aria-label={`Remove attachment ${file.name}`} onClick={() => removeAttachment(file)}>×</button></span>)}</div>}
     <div className="composer-actions">
-      {uploading && <span role="status">Uploading…</span>}
+      {progress && <span role="status" className="upload-progress">
+        Uploading {progress.count > 1 ? `${progress.position}/${progress.count} ` : ""}{progress.name}…
+        <progress aria-label={`Upload progress for ${progress.name}`} max={Math.max(progress.total, 1)} value={progress.loaded} />
+        {Math.floor(100 * progress.loaded / Math.max(progress.total, 1))}%</span>}
       <button aria-label="Format message" aria-pressed={formatting} onClick={() => setFormatting(!formatting)}>
         {formatting ? <TextEditStyle20Filled /> : <TextEditStyle20Regular />}
       </button>
@@ -154,9 +194,8 @@ export function Composer({ api, conversationId, createConversation, disabled, la
       <button className="send-button" aria-label="Send message" disabled={disabled || sending || uploading || (!text.trim() && !attachments.length)}
         onClick={() => void send()}><Send20Regular /></button>
     </div>
-    <input type="file" ref={fileInput} hidden aria-label="Upload attachment" onChange={(event) => {
-      const file = event.target.files?.[0];
-      if (file) void upload(file);
+    <input type="file" ref={fileInput} hidden multiple aria-label="Upload attachment" onChange={(event) => {
+      void addFiles(Array.from(event.target.files ?? []));
     }} />
   </div>;
 }
