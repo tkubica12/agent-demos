@@ -9,6 +9,7 @@ Demonstrations and educational material for modern Microsoft agent architectures
 - [Progressive Agents](progressive-agents/README.md) - a step-by-step Microsoft Foundry learning path where each runnable stage adds one platform capability.
 - [Foundry Showcase](foundry-showcase/README.md) - a cohesive Foundry solution combining hosted agents, memory, skills, observability, and evaluations, with additional capabilities developed in its [plan](foundry-showcase/PLAN.md).
 - [Agent Harness Comparison](agent-harness-comparison/README.md) - four native harnesses, one trusted research application, real Foundry/WebIQ measurements, and an HTML/PDF comparison.
+- [MCP Architecture Lab](mcp-architecture-lab/README.md) - practical deployment, live `whoami()` identity verification, and HTML/PDF comparison of five Azure MCP architectures (ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway, and Hybrid + Connector Namespace Hosted BYO MCP).
 
 ![Agent Chat Simulator in DEMO mode with fictional users, a shared DOCX file, and an Adaptive Card](autopilots-on-azure/docs/assets/agent-chat-simulator.png)
 

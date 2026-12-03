@@ -1,0 +1,2594 @@
+<!doctype html>
+<html lang="cs" data-default-accent="blue">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azure MCP architektury pro Hermes a Autopilots on Azure</title>
+<meta name="description" content="Praktické funkční srovnání pěti MCP topologií (ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway, Hybrid) a pěti autentizačních toků ověřených naživo v Azure Sweden Central.">
+<meta name="doc-id" content="mcp-architecture-lab-20261203">
+
+<!-- 1. Theme bootstrap. Must be the first script in <head>. -->
+<script data-doc-bootstrap>
+/* Inline in the head before styles with sync-head.js. No deferred bootstrap. */
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const params = new URLSearchParams(location.search);
+  const id = document.querySelector('meta[name="doc-id"]')?.content ||
+    location.pathname.replace(/\.standalone(?=\.html$)/i, "");
+  const prefix = "html-docs:" + id + ":";
+  const choices = { theme: ["light", "dark"], accent: ["blue", "red", "green", "yellow"],
+    "print-theme": ["light", "dark"] };
+  const read = (name) => {
+    try { return localStorage.getItem(prefix + name); }
+    catch { return null; /* Storage may be unavailable for local files. */ }
+  };
+  const write = (name, value) => {
+    try { localStorage.setItem(prefix + name, value); }
+    catch { /* The current view still works without persistence. */ }
+  };
+  function refresh() {
+    for (const name of Object.keys(choices)) {
+      const current = root.getAttribute("data-" + name);
+      const next = choices[name][(choices[name].indexOf(current) + 1) % choices[name].length];
+      document.querySelectorAll('[data-action="toggle-' + name + '"]').forEach(button => {
+        button.textContent = name === "print-theme" ? "PDF theme: " + (current === "dark" ? "Dark" : "Light") :
+          name === "theme" ? (next === "dark" ? "Dark" : "Light") :
+          "Accent: " + current[0].toUpperCase() + current.slice(1);
+        button.setAttribute("aria-label", name === "print-theme" ? "PDF theme: " + current + ". Switch to " + next :
+          name === "theme" ? "Switch to " + next + " theme" :
+          "Accent: " + current + ". Switch to " + next);
+      });
+    }
+  }
+  for (const [name, values] of Object.entries(choices)) {
+    const fallback = name === "theme" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : values[0];
+    const value = [params.get(name), read(name),
+      root.getAttribute(name === "print-theme" ? "data-print-theme" : "data-default-" + name), fallback]
+      .map(candidate => name === "accent" && candidate === "orange" ? "red" : candidate)
+      .find(candidate => values.includes(candidate));
+    root.setAttribute("data-" + name, value);
+  }
+  root.classList.add("js");
+  if (["slides", "sheet"].includes(params.get("view"))) root.setAttribute("data-view", params.get("view"));
+
+  // Print what is on screen. data-print selects the matching print stylesheet.
+  const printTarget = () => {
+    if (document.querySelector(".deck-stage")) return "slides";
+    const view = root.getAttribute("data-view");
+    if (view === "slides" || (view === "sheet" && document.querySelector(".sheet"))) return view;
+    return document.querySelector(".doc") || !document.querySelector(".sheet") ? "read" : "sheet";
+  };
+  let printing = null;
+  addEventListener("beforeprint", () => {
+    if (root.hasAttribute("data-print")) return; // Set by an automated export.
+    const target = printTarget();
+    printing = document.title;
+    root.setAttribute("data-print", target);
+    // The browser proposes the title as the PDF file name.
+    if (target !== "read" && document.querySelector(".doc")) {
+      document.title += target === "slides" ? " - Slides" : " - Sheet";
+    }
+  });
+  addEventListener("afterprint", () => {
+    if (printing === null) return;
+    root.removeAttribute("data-print");
+    document.title = printing;
+    printing = null;
+  });
+
+  // Keep the display awake while presenting, like presentation software does.
+  let lock = null;
+  let awake = false;
+  async function holdScreen() {
+    if (!awake || lock || document.visibilityState !== "visible" || !navigator.wakeLock) return;
+    try {
+      const sentinel = await navigator.wakeLock.request("screen");
+      if (!awake || lock) { sentinel.release(); return; }
+      lock = sentinel;
+      root.setAttribute("data-awake", "");
+      sentinel.addEventListener("release", () => {
+        if (lock !== sentinel) return;
+        lock = null;
+        root.removeAttribute("data-awake");
+      });
+    } catch { /* Denied by battery saver or an embedding policy; retried on input. */ }
+  }
+  function keepAwake(on) {
+    awake = !!on;
+    if (awake) holdScreen();
+    else if (lock) lock.release();
+  }
+  // The browser drops the lock when the tab is hidden; some require a gesture.
+  document.addEventListener("visibilitychange", holdScreen);
+  document.addEventListener("pointerdown", holdScreen);
+  document.addEventListener("keydown", holdScreen);
+
+  window.HtmlDocs = { read, write, refresh, keepAwake };
+  document.addEventListener("DOMContentLoaded", refresh);
+  document.addEventListener("click", event => {
+    if (event.target.closest('[data-action="print"]')) window.print();
+  });
+  document.addEventListener("click", event => {
+    const button = event.target.closest('[data-action="toggle-theme"], [data-action="toggle-accent"], [data-action="toggle-print-theme"]');
+    if (!button) return;
+    const name = button.getAttribute("data-action").slice(7);
+    const values = choices[name];
+    const next = values[(values.indexOf(root.getAttribute("data-" + name)) + 1) % values.length];
+    root.setAttribute("data-" + name, next);
+    write(name, next);
+    // Replace a URL override too, so reloading preserves a deliberate change.
+    const url = new URL(location.href);
+    if (url.searchParams.has(name)) {
+      url.searchParams.set(name, next);
+      history.replaceState(null, "", url.href);
+    }
+    refresh();
+  });
+})();
+</script>
+
+<!-- 2. Canonical design tokens. Copied verbatim from assets/tokens.css. -->
+<style data-doc-tokens>
+/* Canonical tokens. Inline with sync-head.js; one accent family at a time. */
+:root {
+  color-scheme: light;
+  --bg: #fafafa; --surface: #ffffff; --surface-2: #f2f2f2; --surface-3: #e8e8e8;
+  --border: #dedede; --border-strong: #b8b8b8;
+  --text: #161616; --text-muted: #565656; --text-faint: #686868;
+  --accent-light: #006da0; --accent-dark: #00a4ef;
+  --accent: var(--accent-light);
+  --accent-strong: var(--accent);
+  --accent-quiet: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  --accent-border: color-mix(in srgb, var(--accent) 36%, var(--bg));
+  --warn: var(--accent); --warn-soft: var(--accent-soft); --warn-border: var(--accent-border);
+  --code-bg: var(--surface-2); --code-border: var(--border);
+  --focus: var(--accent);
+  --shadow-1: 0 1px 2px rgba(0,0,0,.04);
+  --shadow-2: 0 2px 4px rgba(0,0,0,.04), 0 12px 28px rgba(0,0,0,.06);
+  --radius: 10px; --radius-sm: 6px; --canvas: 1160px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, "SF Mono", "Liberation Mono", Menlo, monospace;
+}
+/* Screen theme and print theme are independent; print stays light by default. */
+@media screen {
+  [data-theme="dark"], :root:not([data-theme])[data-default-theme="dark"] {
+    color-scheme: dark;
+    --bg: #101010; --surface: #191919; --surface-2: #232323; --surface-3: #2c2c2c;
+    --border: #363636; --border-strong: #595959;
+    --text: #f2f2f2; --text-muted: #b5b5b5; --text-faint: #a0a0a0;
+    --accent: var(--accent-dark);
+    --shadow-1: 0 1px 2px rgba(0,0,0,.3);
+    --shadow-2: 0 2px 4px rgba(0,0,0,.3), 0 12px 28px rgba(0,0,0,.4);
+  }
+}
+@media print {
+  :root[data-print-theme="dark"] {
+    color-scheme: dark;
+    --bg: #101010; --surface: #191919; --surface-2: #232323; --surface-3: #2c2c2c;
+    --border: #363636; --border-strong: #595959;
+    --text: #f2f2f2; --text-muted: #b5b5b5; --text-faint: #a0a0a0;
+    --accent: var(--accent-dark);
+    --shadow-1: 0 1px 2px rgba(0,0,0,.3);
+    --shadow-2: 0 2px 4px rgba(0,0,0,.3), 0 12px 28px rgba(0,0,0,.4);
+  }
+}
+[data-accent="red"], :root:not([data-accent])[data-default-accent="red"],
+[data-accent="orange"], :root:not([data-accent])[data-default-accent="orange"] {
+  --accent-light: #bc3a16; --accent-dark: #f25022;
+}
+[data-accent="green"], :root:not([data-accent])[data-default-accent="green"] {
+  --accent-light: #4c7100; --accent-dark: #7fba00;
+}
+[data-accent="yellow"], :root:not([data-accent])[data-default-accent="yellow"] {
+  --accent-light: #805b00; --accent-dark: #ffb900;
+}
+</style>
+
+<style>
+/* =========================================================================
+   html-docs / article runtime
+   Shared stylesheet for dynamic articles. Never edit per page.
+
+   Requires canonical tokens inline in the head. Presentation is in slides.css.
+   ========================================================================= */
+
+/* ---------- base ---------------------------------------------------- */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  padding: 0 24px 96px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 1.62;
+  counter-reset: card;
+}
+
+.doc {
+  max-width: var(--canvas);
+  margin: 0 auto;
+}
+
+p { margin: 0 0 1em; }
+p:last-child { margin-bottom: 0; }
+
+a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+}
+a:hover { color: var(--accent-strong); }
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+h1, h2, h3, h4 { line-height: 1.24; font-weight: 650; }
+
+hr { border: 0; border-top: 1px solid var(--border); margin: 40px 0; }
+
+ul, ol { margin: 0 0 1em; padding-left: 1.3em; }
+li { margin: 0.28em 0; }
+
+strong { font-weight: 650; }
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+:not(pre) > code {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.08em 0.34em;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0 0 1em;
+  font-size: 0.96em;
+}
+th, td {
+  text-align: left;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th {
+  font-size: 0.8rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+/* ---------- controls bar -------------------------------------------- */
+
+.controls {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 40;
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-1);
+  backdrop-filter: blur(8px);
+}
+
+.ctrl {
+  font: inherit;
+  font-size: 0.78rem;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.ctrl:hover { background: var(--surface-2); color: var(--text); }
+.ctrl[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+/* ---------- header, nav, toc ---------------------------------------- */
+
+.doc-header { padding: 84px 0 8px; }
+
+.eyebrow {
+  margin: 0 0 14px;
+  font-size: 0.74rem;
+  font-weight: 620;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.doc-header h1 {
+  margin: 0 0 14px;
+  font-size: clamp(2.1rem, 4.6vw, 3.1rem);
+  letter-spacing: -0.02em;
+}
+
+.subtitle {
+  margin: 0 0 14px;
+  max-width: 74ch;
+  font-size: 1.14rem;
+  color: var(--text-muted);
+}
+
+.meta {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-faint);
+}
+
+.doc-nav, .doc-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 18px 0;
+  font-size: 0.9rem;
+}
+.doc-nav { border-bottom: 1px solid var(--border); margin-bottom: 44px; }
+.doc-footer {
+  border-top: 1px solid var(--border);
+  margin-top: 64px;
+  color: var(--text-muted);
+}
+
+.toc {
+  margin: 0 0 48px;
+  padding: 20px 24px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.toc-label {
+  margin: 0 0 10px;
+  font-size: 0.72rem;
+  font-weight: 620;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.toc ol { margin: 0; padding-left: 1.2em; }
+.toc li { margin: 0.2em 0; }
+
+/* ---------- chapter -------------------------------------------------- */
+
+.chapter { margin: 0 0 56px; }
+
+.chapter-label {
+  margin: 0 0 20px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.76rem;
+  font-weight: 620;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* ---------- card ------------------------------------------------------ */
+
+.card {
+  margin: 0 0 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+}
+.card:last-child { margin-bottom: 0; }
+.card[data-open] { box-shadow: var(--shadow-2); }
+
+.card:not(.card--lead) { counter-increment: card; }
+
+.card-head { margin: 0; font-size: 1rem; }
+
+.card-toggle {
+  display: grid;
+  grid-template-columns: 46px 1fr 18px 24px;
+  align-items: start;
+  gap: 12px;
+  width: 100%;
+  padding: 18px 20px;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.card-toggle:hover { background: var(--surface-2); }
+
+.card-num {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  padding-top: 0.34em;
+}
+.card:not(.card--lead) .card-num:empty::before {
+  content: counter(card, decimal-leading-zero);
+}
+.card--lead .card-toggle { grid-template-columns: 46px 1fr 18px 24px; }
+
+/* Read marker. Space is reserved whether or not the card is marked, so
+   marking one never shifts the layout. Unread is invisible until the head is
+   hovered, which hints that the mark exists without decorating every row. */
+.card-read {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  margin-top: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.card-head:hover .card-read { opacity: 0.3; }
+.card[data-read="true"] .card-read,
+.card[data-read="true"] .card-head:hover .card-read {
+  opacity: 1;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+/* Drawn rather than typed: a check glyph in this range reads as an emoji to
+   text extractors, and drawing it keeps the weight matched to the border. */
+.card[data-read="true"] .card-read::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(42deg);
+}
+
+.card-titles { display: block; min-width: 0; }
+
+.card-title {
+  display: block;
+  font-size: 1.22rem;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+
+.card-sub {
+  display: block;
+  margin-top: 5px;
+  font-size: 0.96rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.card-mark {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  margin-top: 4px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+}
+.card-mark::before, .card-mark::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 9px;
+  height: 1.5px;
+  background: currentColor;
+  transform: translate(-50%, -50%);
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+.card-mark::after { transform: translate(-50%, -50%) rotate(90deg); }
+.card[data-open] .card-mark { border-color: var(--accent-border); color: var(--accent); }
+.card[data-open] .card-mark::after { opacity: 0; transform: translate(-50%, -50%) rotate(0deg); }
+
+.card-body { padding: 0 20px 22px 78px; }
+
+.js .card-body { display: none; }
+.js .card[data-open] > .card-body { display: block; animation: doc-open 0.18s ease; }
+
+@keyframes doc-open {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.card-body > h4 {
+  margin: 26px 0 10px;
+  font-size: 1.02rem;
+  letter-spacing: 0.01em;
+}
+.card-body > h4:first-child { margin-top: 0; }
+
+/* ---------- reveal ---------------------------------------------------- */
+
+.reveal {
+  margin: 20px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.reveal-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 16px;
+  font: inherit;
+  font-size: 0.98rem;
+  text-align: left;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.reveal-toggle::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-right: 1.6px solid currentColor;
+  border-bottom: 1.6px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.18s ease;
+}
+.reveal[data-open] > .reveal-toggle::before { transform: rotate(45deg); }
+.reveal-toggle:hover { background: var(--surface-3); }
+
+.reveal-body {
+  padding: 2px 16px 16px 33px;
+  font-size: 1rem;
+}
+.js .reveal-body { display: none; }
+.js .reveal[data-open] > .reveal-body { display: block; animation: doc-open 0.18s ease; }
+
+/* ---------- tabs ------------------------------------------------------ */
+
+.tabs { margin: 22px 0; }
+
+.tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: -1px;
+}
+
+.tablist [role="tab"] {
+  font: inherit;
+  font-size: 0.92rem;
+  padding: 9px 15px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  cursor: pointer;
+}
+.tablist [role="tab"]:hover { color: var(--text); background: var(--surface-2); }
+.tablist [role="tab"][aria-selected="true"] {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  border-bottom-color: var(--accent-soft);
+  font-weight: 600;
+}
+
+.tabpanel {
+  padding: 18px 20px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) var(--radius-sm);
+}
+
+html:not(.js) .tablist { display: none; }
+html:not(.js) .tabpanel[hidden] { display: block; }
+html:not(.js) .tabpanel { margin-bottom: 8px; border-radius: var(--radius-sm); }
+html:not(.js) .tabpanel[data-tab-label]::before {
+  content: attr(data-tab-label);
+  display: block;
+  margin-bottom: 10px;
+  font-size: 0.74rem;
+  font-weight: 620;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent-strong);
+}
+
+/* ---------- detail grid ---------------------------------------------- */
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 22px 0;
+}
+
+.detail-tile {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.detail-open {
+  display: block;
+  width: 100%;
+  padding: 16px 18px;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.detail-open:hover { background: var(--surface-3); }
+
+.detail-title {
+  display: block;
+  font-size: 1.02rem;
+  font-weight: 620;
+  margin-bottom: 5px;
+}
+.detail-summary { display: block; color: var(--text-muted); font-size: 0.98rem; }
+.detail-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.detail-more::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.6px solid currentColor;
+  border-top: 1.6px solid currentColor;
+  transform: rotate(45deg);
+}
+html:not(.js) .detail-more { display: none; }
+
+.detail-body { padding: 0 18px 16px; }
+.js .detail-body { display: none; }
+
+/* ---------- dialog ---------------------------------------------------- */
+
+.doc-dialog {
+  width: min(720px, calc(100vw - 40px));
+  max-height: calc(100vh - 80px);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-2);
+}
+.doc-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+
+.doc-dialog-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px 12px;
+}
+.doc-dialog-head h2 { margin: 0; font-size: 1.2rem; }
+
+.doc-dialog-body {
+  padding: 0 22px 24px;
+  overflow: auto;
+  max-height: calc(100vh - 190px);
+}
+.js .doc-dialog-body .detail-body { display: block; padding: 0; }
+
+.doc-dialog-close {
+  font: inherit;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.doc-dialog-close:hover { color: var(--text); background: var(--surface-2); }
+
+/* ---------- sequence -------------------------------------------------- */
+
+.sequence {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 22px 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: seq;
+}
+.sequence > li {
+  position: relative;
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-quiet);
+  border-radius: var(--radius-sm);
+}
+.sequence > li.sequence-item--emphasis { border-left-color: var(--accent-strong); background: var(--accent-soft); }
+.sequence > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -9px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.6px solid var(--border-strong);
+  border-top: 1.6px solid var(--border-strong);
+  transform: translateY(-50%) rotate(45deg);
+}
+.seq-title {
+  display: block;
+  font-weight: 620;
+  font-size: 0.98rem;
+  margin-bottom: 4px;
+}
+.seq-note { display: block; font-size: 0.9rem; color: var(--text-muted); }
+
+/* ---------- steps ------------------------------------------------------ */
+
+.steps {
+  margin: 22px 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.steps > li {
+  position: relative;
+  counter-increment: step;
+  margin: 0 0 14px;
+  padding-left: 46px;
+}
+.steps > li:last-child { margin-bottom: 0; }
+.steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 50%;
+}
+.steps h3, .steps h4 { margin: 4px 0 4px; font-size: 1.02rem; }
+
+/* ---------- summary grid ---------------------------------------------- */
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 22px 0;
+}
+.summary-item {
+  padding: 16px 18px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.summary-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.72rem;
+  font-weight: 620;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+/* ---------- arrow list -------------------------------------------------- */
+
+.arrow-list {
+  margin: 20px 0;
+  padding: 0;
+  list-style: none;
+}
+.arrow-list > li {
+  position: relative;
+  margin: 0 0 9px;
+  padding-left: 28px;
+}
+.arrow-list > li::before {
+  content: "\2192";
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+/* ---------- callouts ---------------------------------------------------- */
+
+.callout {
+  margin: 22px 0;
+  padding: 14px 18px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  font-size: 0.98rem;
+}
+.callout-label {
+  margin: 0 0 6px;
+  font-size: 0.72rem;
+  font-weight: 620;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.callout--warning {
+  border-left-color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  border-left-color: var(--warn);
+}
+.callout--warning .callout-label { color: var(--warn); }
+.callout--verdict { background: var(--accent-soft); border-color: var(--accent-border); border-left-color: var(--accent-strong); }
+.callout--source, .callout--author { border-left-color: var(--border-strong); }
+.callout--source .callout-label, .callout--author .callout-label { color: var(--text-muted); }
+.callout--source { font-size: 0.92rem; color: var(--text-muted); }
+
+/* note is the base appearance; the modifier exists so that every callout in a
+   document names its meaning explicitly */
+.callout--note { border-left-color: var(--accent); }
+.callout--rule { border-left-color: var(--text); background: var(--surface-3); }
+.callout--rule .callout-label { color: var(--text); }
+
+/* ---------- code -------------------------------------------------------- */
+
+.code { margin: 22px 0; }
+
+.code-label {
+  margin: 0 0 -1px;
+  display: inline-block;
+  padding: 5px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+
+.code pre {
+  margin: 0;
+  padding: 16px 18px;
+  overflow-x: auto;
+  background: var(--code-bg);
+  border: 1px solid var(--code-border);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  line-height: 1.6;
+  white-space: pre;
+  tab-size: 2;
+}
+.code pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+}
+.code:not(:has(.code-label)) pre { border-radius: var(--radius-sm); }
+
+/* ---------- figures ------------------------------------------------------ */
+
+.figure { margin: 24px 0; }
+.figure a.zoom {
+  display: block;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-2);
+  line-height: 0;
+}
+.figure img { display: block; width: 100%; height: auto; }
+.figure figcaption {
+  margin-top: 9px;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+/* ---------- lightbox ------------------------------------------------------ */
+
+.lightbox {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+}
+.lightbox::backdrop { background: rgba(0, 0, 0, 0.9); }
+
+.lightbox-stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+.lightbox-stage[data-panning] { cursor: grabbing; }
+.lightbox-stage img {
+  max-width: 96vw;
+  max-height: 92vh;
+  transform: translate(var(--lb-x, 0px), var(--lb-y, 0px)) scale(var(--lb-scale, 1));
+  transform-origin: center center;
+  transition: transform 0.08s linear;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.lightbox-bar {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-2);
+}
+.lightbox-bar button {
+  font: inherit;
+  font-size: 0.8rem;
+  min-width: 38px;
+  padding: 7px 12px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.lightbox-bar button:hover { background: var(--surface-2); color: var(--text); }
+
+.lightbox-caption {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(80ch, 90vw);
+  padding: 8px 14px;
+  font-size: 0.86rem;
+  text-align: center;
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.lightbox-caption:empty { display: none; }
+
+/* ---------- takeaway ------------------------------------------------------ */
+
+.takeaway {
+  margin: 56px 0 0;
+  padding: 28px 32px;
+  font-size: clamp(1.2rem, 2.2vw, 1.5rem);
+  line-height: 1.45;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-left: 4px solid var(--accent);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+/* ---------- responsive ------------------------------------------------------ */
+
+@media (max-width: 760px) {
+  body { padding: 0 16px 72px; font-size: 16px; }
+  .doc-header { padding-top: 96px; }
+  .card-toggle { grid-template-columns: 28px 1fr 16px 22px; gap: 9px; padding: 15px 14px; }
+  .card-body { padding: 0 16px 18px 16px; }
+  .detail-grid, .summary-grid { grid-template-columns: minmax(0, 1fr); }
+  .sequence { grid-auto-flow: row; }
+  .sequence > li:not(:last-child)::after {
+    top: auto; right: auto; bottom: -9px; left: 22px;
+    transform: rotate(135deg);
+  }
+  .controls { top: auto; bottom: 12px; right: 12px; left: 12px; justify-content: center; flex-wrap: wrap; }
+}
+
+/* ---------- motion, print -------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Reading PDF: the full reference. Browser headers are replaced by page numbers
+   where margin boxes are supported. Other targets live in slides/sheet CSS. */
+@page {
+  size: A4;
+  margin: 16mm 17mm 18mm;
+  background: var(--surface);
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    font: 8pt -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    color: var(--text-faint);
+  }
+}
+@page read-letter {
+  size: letter;
+  margin: 16mm 17mm 18mm;
+  background: var(--surface);
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    font: 8pt -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    color: var(--text-faint);
+  }
+}
+@media print {
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { padding: 0; font-size: 11pt; background: var(--surface); }
+  .doc-header { padding-top: 0; }
+  :root[data-paper="letter"]:not([data-print="slides"]):not([data-print="sheet"]) .doc { page: read-letter; }
+  .controls, .slide-ui, .doc-nav, .doc-footer { display: none; }
+  .js .card-body, .js .reveal-body, .js .detail-body { display: block !important; }
+  html:not(.js) .tabpanel[hidden], .tabpanel[hidden] { display: block !important; }
+  .card { box-shadow: none; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  figure, svg, pre, .callout, .reveal-toggle, tr, .detail-tile { break-inside: avoid; }
+  p, li { orphans: 3; widows: 3; }
+  .card-head, .chapter-label, h1, h2, h3, h4 { break-after: avoid; }
+  .card-mark, .card-read, .detail-more { display: none; }
+  a { color: inherit; text-decoration: underline; }
+}
+</style>
+<style>
+/* Authored presentation cues are a second depth, not a second narrative. */
+.slide-content, .slide-ui { display: none; }
+.ctrl[data-action="toggle-animations"] { display: none; }
+html:not(.js) .controls { display: none; }
+
+@media screen {
+  [data-view="slides"] body { padding: 0; overflow: hidden; }
+  [data-view="slides"] .doc { max-width: none; }
+  [data-view="slides"] .doc-nav,
+  [data-view="slides"] .doc-footer,
+  [data-view="slides"] .toc,
+  [data-view="slides"] .doc-header,
+  [data-view="slides"] .card,
+  [data-view="slides"] .takeaway,
+  [data-view="slides"] .chapter-label { display: none; }
+  [data-view="slides"] .chapter { margin: 0; }
+  [data-view="slides"] .doc-header[data-slide-current],
+  [data-view="slides"] .card[data-slide-current],
+  [data-view="slides"] .takeaway[data-slide-current] {
+    display: block; margin: 0; padding: 0; border: 0; box-shadow: none;
+  }
+  [data-view="slides"] [data-slide-current] > :not(.slide-content):not(.chapter-label) { display: none !important; }
+  [data-view="slides"] [data-slide-current] > .slide-content,
+  [data-view="slides"] .chapter[data-slide-current] > .chapter-label {
+    display: flex; flex-direction: column; justify-content: center;
+    position: fixed; inset: 0; height: 100dvh; width: 100vw;
+    padding: 80px 8vw 84px; margin: 0; gap: 28px;
+    border: 0; border-radius: 0; overflow: hidden;
+    background: var(--bg); color: var(--text); box-shadow: none;
+    font-weight: 400; line-height: 1.25; letter-spacing: normal;
+    outline: none;
+  }
+  [data-view="slides"] .slide-content .slide-eyebrow {
+    margin: 0; font-size: clamp(13px, 1.2vw, 18px);
+    color: var(--accent); font-weight: 650; letter-spacing: .14em; text-transform: uppercase;
+  }
+  [data-view="slides"] .slide-content .slide-title {
+    margin: 0; max-width: 24ch; font-size: clamp(32px, 4.1vw, 70px);
+    line-height: 1.08; letter-spacing: -.035em; font-weight: 650;
+  }
+  [data-view="slides"] .slide-content .slide-title em { color: var(--accent); font-style: normal; }
+  [data-view="slides"] .slide-content .slide-lead {
+    margin: 0; max-width: 46ch; font-size: clamp(21px, 2.2vw, 34px);
+    line-height: 1.35; color: var(--text-muted);
+  }
+  [data-view="slides"] .slide-content .slide-points {
+    margin: 8px 0 0; padding: 0; list-style: none;
+    display: grid; gap: 24px; max-width: 42ch;
+    font-size: clamp(24px, 2.6vw, 40px); line-height: 1.3;
+  }
+  [data-view="slides"] .slide-points li {
+    padding-left: 24px; margin: 0; border-left: 3px solid var(--accent);
+  }
+  [data-view="slides"] .slide-content .summary-grid {
+    margin: 0; font-size: clamp(22px, 2.2vw, 34px);
+  }
+  [data-view="slides"] .slide-content svg,
+  [data-view="slides"] .slide-content img {
+    display: block; width: 100%; height: auto; max-height: 45vh; flex: 0 1 auto; min-height: 0;
+    object-fit: contain;
+  }
+  [data-view="slides"] .slide-content--title .slide-title,
+  [data-view="slides"] .slide-content--end .slide-title {
+    max-width: 16ch; font-size: clamp(44px, 7vw, 112px); line-height: 1.02;
+  }
+  [data-view="slides"] .slide-content--title::before,
+  [data-view="slides"] .slide-content--end::before {
+    content: ""; width: 80px; height: 6px; background: var(--accent); flex: none; margin-bottom: 8px;
+  }
+  [data-view="slides"] .slide-content--end { background: var(--surface); }
+  [data-view="slides"] .chapter[data-slide-current] > .chapter-label {
+    font-size: clamp(34px, 5.6vw, 88px); font-weight: 600;
+    line-height: 1.08; text-transform: none; letter-spacing: -.03em;
+  }
+  [data-view="slides"] .chapter[data-slide-current] > .chapter-label::before {
+    content: attr(data-section-number);
+    font-family: var(--font-mono); color: var(--accent);
+    font-size: clamp(16px, 2vw, 28px); letter-spacing: .08em;
+  }
+  [data-view="slides"] .frag { visibility: hidden; opacity: 0; }
+  [data-view="slides"] .frag[data-shown] {
+    visibility: visible; opacity: 1; transition: opacity 160ms ease;
+  }
+  [data-view="slides"] .controls {
+    top: 12px; bottom: auto; right: 16px; left: auto; opacity: .12;
+    transition: opacity .25s ease; flex-wrap: wrap; max-width: calc(100vw - 32px);
+  }
+  [data-view="slides"] .ctrl[data-action="expand-all"],
+  [data-view="slides"] .ctrl[data-action="collapse-all"],
+  [data-view="slides"] .ctrl[data-action="clear-read"] { display: none; }
+  [data-view="slides"] .ctrl[data-action="toggle-animations"] { display: block; }
+  [data-view="slides"] .slide-ui { display: flex; position: fixed; z-index: 60; }
+  [data-view="slides"] .slide-nav { bottom: 16px; left: 24px; gap: 6px; opacity: .12; }
+  [data-view="slides"][data-chrome="awake"] .controls,
+  [data-view="slides"][data-chrome="awake"] .slide-nav { opacity: .65; }
+  [data-view="slides"] .controls:hover,
+  [data-view="slides"] .controls:focus-within,
+  [data-view="slides"] .slide-nav:hover,
+  [data-view="slides"] .slide-nav:focus-within { opacity: 1; }
+  [data-view="slides"] .slide-progress {
+    bottom: 20px; right: 24px; font: 13px var(--font-mono); color: var(--text-faint);
+  }
+}
+.slide-nav button {
+  font: 13px var(--font-sans); padding: 7px 13px; border-radius: 999px;
+  color: var(--text-muted); background: var(--surface); border: 1px solid var(--border); cursor: pointer;
+}
+.slide-index {
+  width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 60px);
+  padding: 24px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.slide-index::backdrop { background: rgba(0,0,0,.6); }
+.slide-index h2 { font-size: 20px; margin: 0 0 16px; }
+.slide-index ol { list-style: none; padding: 0; margin: 20px 0 0; }
+.slide-index button {
+  display: block; width: 100%; padding: 12px; text-align: left; font: inherit; border: 0;
+  color: inherit; background: transparent; border-radius: var(--radius-sm); cursor: pointer;
+}
+.slide-index button:hover { background: var(--surface-2); }
+.slide-index button[aria-current="true"] { background: var(--accent-soft); color: var(--accent); }
+.slide-index .index-close { width: auto; border: 1px solid var(--border); }
+@media (max-width: 760px) {
+  [data-view="slides"] [data-slide-current] > .slide-content,
+  [data-view="slides"] .chapter[data-slide-current] > .chapter-label { padding: 84px 6vw 76px; gap: 22px; }
+  [data-view="slides"] .slide-content .slide-title { font-size: clamp(28px, 6vw, 40px); }
+  [data-view="slides"] .slide-content--title .slide-title,
+  [data-view="slides"] .slide-content--end .slide-title { font-size: clamp(36px, 8vw, 56px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-view="slides"] .frag { visibility: visible; opacity: 1; transition: none; }
+}
+
+/* Slides PDF: every authored surface on its own 16:9 page, all points shown.
+   Fixed sizes, not viewport units: a page has no projector to scale for. */
+@page slide { size: 297mm 167.0625mm; margin: 0; @bottom-right { content: none; } }
+@media print {
+  [data-print="slides"] .slide-content .summary-grid { margin: 0; font-size: 25px; }
+  [data-print="slides"] body { padding: 0; background: var(--bg); }
+  [data-print="slides"] .doc { max-width: none; }
+  [data-print="slides"] .controls,
+  [data-print="slides"] .slide-ui,
+  [data-print="slides"] .doc-nav,
+  [data-print="slides"] .doc-footer,
+  [data-print="slides"] .toc,
+  [data-print="slides"] .sheet { display: none !important; }
+  [data-print="slides"] :is(.doc-header, .card, .takeaway, .chapter) {
+    display: block; margin: 0; padding: 0; border: 0; box-shadow: none; background: none;
+  }
+  [data-print="slides"] :is(.doc-header, .card, .takeaway) > :not(.slide-content),
+  [data-print="slides"] .chapter > :not(.card):not(.chapter-label) { display: none !important; }
+  [data-print="slides"] :is(.doc-header, .card, .takeaway) > .slide-content,
+  [data-print="slides"] .chapter > .chapter-label {
+    display: flex !important; flex-direction: column; justify-content: center;
+    page: slide; break-after: page; break-inside: avoid;
+    width: 297mm; height: 167mm; padding: 60px 80px 64px; margin: 0; gap: 22px;
+    overflow: hidden; border: 0; border-radius: 0; box-shadow: none;
+    background: var(--bg); color: var(--text);
+    font-weight: 400; line-height: 1.25; letter-spacing: normal;
+  }
+  [data-print="slides"] .slide-content .slide-eyebrow {
+    margin: 0; font-size: 14px; color: var(--accent);
+    font-weight: 650; letter-spacing: .14em; text-transform: uppercase;
+  }
+  [data-print="slides"] .slide-content .slide-title {
+    margin: 0; max-width: 24ch; font-size: 46px;
+    line-height: 1.08; letter-spacing: -.035em; font-weight: 650;
+  }
+  [data-print="slides"] .slide-content .slide-title em { color: var(--accent); font-style: normal; }
+  [data-print="slides"] .slide-content .slide-lead {
+    margin: 0; max-width: 46ch; font-size: 25px; line-height: 1.35; color: var(--text-muted);
+  }
+  [data-print="slides"] .slide-content .slide-points {
+    margin: 6px 0 0; padding: 0; list-style: none;
+    display: grid; gap: 18px; max-width: 42ch; font-size: 29px; line-height: 1.3;
+  }
+  [data-print="slides"] .slide-points li {
+    padding-left: 22px; margin: 0; border-left: 3px solid var(--accent);
+  }
+  [data-print="slides"] .slide-content svg,
+  [data-print="slides"] .slide-content img {
+    display: block; width: 100%; height: auto; max-height: 300px; flex: 0 1 auto; min-height: 0;
+    object-fit: contain;
+  }
+  [data-print="slides"] .slide-content--title .slide-title,
+  [data-print="slides"] .slide-content--end .slide-title {
+    max-width: 16ch; font-size: 76px; line-height: 1.02;
+  }
+  [data-print="slides"] .slide-content--title::before,
+  [data-print="slides"] .slide-content--end::before {
+    content: ""; width: 80px; height: 6px; background: var(--accent); flex: none; margin-bottom: 8px;
+  }
+  [data-print="slides"] .slide-content--end { background: var(--surface); }
+  [data-print="slides"] .chapter > .chapter-label {
+    font-size: 64px; font-weight: 600; line-height: 1.08; text-transform: none; letter-spacing: -.03em;
+  }
+  [data-print="slides"] .chapter > .chapter-label::before {
+    content: attr(data-section-number);
+    font-family: var(--font-mono); color: var(--accent); font-size: 22px; letter-spacing: .08em;
+  }
+  [data-print="slides"] .frag { visibility: visible !important; opacity: 1 !important; }
+}
+</style>
+<script>
+(function () {
+  function boot() {
+/* =========================================================================
+   html-docs / article runtime
+   Shared script for dynamic articles. Never edit per page.
+
+   This script adds behavior only. Every piece of content is already present
+   and readable in the HTML with JavaScript disabled.
+
+   Provides: card and reveal collapsing, expand/collapse all, tabs, detail-grid
+   dialogs, image lightbox with zoom and pan, and local reading progress.
+   Appearance and optional presentation are separate shared runtimes.
+   ========================================================================= */
+
+(() => {
+  "use strict";
+
+  const root = document.documentElement;
+
+  const els = (sel, scope) => Array.from((scope || document).querySelectorAll(sel));
+  const el = (sel, scope) => (scope || document).querySelector(sel);
+
+  window.HtmlDocs.refresh();
+  if (!el('[data-action="toggle-slides"]') && root.getAttribute("data-view") === "slides") root.removeAttribute("data-view");
+
+  /* ---------- collapsibles ------------------------------------------ */
+
+  function setOpen(container, toggle, open) {
+    if (open) {
+      container.setAttribute("data-open", "");
+    } else {
+      container.removeAttribute("data-open");
+    }
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function initCollapsible(container, toggleSel, bodySel) {
+    const toggle = el(toggleSel, container);
+    const body = el(bodySel, container);
+    if (!toggle || !body) return;
+
+    if (!body.id) {
+      body.id = (container.id || "sec-" + Math.random().toString(36).slice(2, 8)) + "-body";
+    }
+    toggle.setAttribute("aria-controls", body.id);
+
+    const startOpen = container.hasAttribute("data-open") ||
+      toggle.getAttribute("aria-expanded") === "true";
+    setOpen(container, toggle, startOpen);
+
+    toggle.addEventListener("click", () => {
+      const open = !container.hasAttribute("data-open");
+      setOpen(container, toggle, open);
+    });
+  }
+
+  /* Card numbers are a CSS counter so the page numbers itself without JS. In
+     slides mode non-current cards are display:none, which restarts the counter,
+     so freeze the numbers into the DOM once. The :empty rule in the stylesheet
+     then stops the counter from rendering a second value. */
+  let cardNumber = 0;
+  els(".card").forEach((card) => {
+    if (!card.id) {
+      card.id = "card-" + Math.random().toString(36).slice(2, 8);
+      card.setAttribute("data-auto-id", "");
+    }
+    const num = el(":scope > .card-head > .card-toggle > .card-num", card);
+    if (num && !card.classList.contains("card--lead")) {
+      cardNumber += 1;
+      num.textContent = cardNumber < 10 ? "0" + cardNumber : String(cardNumber);
+    }
+    initCollapsible(card, ":scope > .card-head > .card-toggle", ":scope > .card-body");
+  });
+
+  els(".reveal").forEach((reveal) => {
+    initCollapsible(reveal, ":scope > .reveal-toggle", ":scope > .reveal-body");
+  });
+
+  function setAllCards(open) {
+    els(".card").forEach((card) => {
+      const toggle = el(":scope > .card-head > .card-toggle", card);
+      if (toggle) setOpen(card, toggle, open);
+    });
+  }
+
+  els('[data-action="expand-all"]').forEach((b) =>
+    b.addEventListener("click", () => setAllCards(true)));
+  els('[data-action="collapse-all"]').forEach((b) =>
+    b.addEventListener("click", () => setAllCards(false)));
+
+  /* ---------- read tracking -------------------------------------------- */
+
+  /* A card is marked once it has been open and on screen long enough to have
+     actually been read. That is a different claim from "was clicked", which is
+     why this is measured rather than wired to the toggle. State is per
+     document and survives reloads, so a long article can be resumed. */
+
+  const cards = els(".card");
+
+  const READ_KEY = "doc-read:" + (() => {
+    const meta = el('meta[name="doc-id"]');
+    if (meta && meta.content) return meta.content;
+    return location.pathname.split("/").pop() || "index";
+  })();
+
+  /* Auto-generated ids are random per load, so they cannot key stored state.
+     Those cards fall back to their position. Authored ids survive edits. */
+  const cardKey = (card) =>
+    card.hasAttribute("data-auto-id") ? "n" + cards.indexOf(card) : card.id;
+
+  let readSet = new Set();
+  try {
+    readSet = new Set(JSON.parse(localStorage.getItem(READ_KEY) || "[]"));
+  } catch (e) { readSet = new Set(); }
+
+  function persistRead() {
+    try { localStorage.setItem(READ_KEY, JSON.stringify(Array.from(readSet))); }
+    catch (e) { /* private mode; marks simply do not persist */ }
+  }
+
+  function paintRead() {
+    cards.forEach((card) => {
+      card.setAttribute("data-read", readSet.has(cardKey(card)) ? "true" : "false");
+    });
+  }
+
+  const dwell = new Map();
+  document.addEventListener("html-docs:present", () => {
+    dwell.forEach(id => clearTimeout(id));
+    dwell.clear();
+  });
+
+  function clearDwell(card) {
+    if (!dwell.has(card)) return;
+    clearTimeout(dwell.get(card));
+    dwell.delete(card);
+  }
+
+  function startDwell(card) {
+    if (dwell.has(card)) return;
+    dwell.set(card, setTimeout(() => {
+      dwell.delete(card);
+      readSet.add(cardKey(card));
+      persistRead();
+      paintRead();
+    }, 900));
+  }
+
+  function scanRead() {
+    /* Slides mode shows one card at a time, full screen. Counting that as
+       reading would mark the whole article read the moment it is presented. */
+    if (root.getAttribute("data-view") === "slides") return;
+    const vh = window.innerHeight;
+    if (!vh) return;
+    cards.forEach((card) => {
+      if (readSet.has(cardKey(card))) return;
+      if (!card.hasAttribute("data-open")) { clearDwell(card); return; }
+      const box = card.getBoundingClientRect();
+      const visible = Math.min(box.bottom, vh) - Math.max(box.top, 0);
+      if (visible <= 0) { clearDwell(card); return; }
+      /* A card shorter than the viewport counts once half of it is showing.
+         A taller one counts only once its end has been reached, which is the
+         only honest signal that the reader passed through the whole thing. */
+      const enough = box.height > vh * 0.9
+        ? box.bottom <= vh + 24
+        : visible >= box.height * 0.5;
+      if (enough) startDwell(card); else clearDwell(card);
+    });
+  }
+
+  let scanQueued = false;
+  function queueScan() {
+    if (scanQueued) return;
+    scanQueued = true;
+    requestAnimationFrame(() => { scanQueued = false; scanRead(); });
+  }
+
+  if (cards.length) {
+    cards.forEach((card) => {
+      const toggle = el(":scope > .card-head > .card-toggle", card);
+      const mark = toggle && el(":scope > .card-mark", toggle);
+      if (!toggle || !mark) return;
+      const dot = document.createElement("span");
+      dot.className = "card-read";
+      dot.setAttribute("aria-hidden", "true");
+      toggle.insertBefore(dot, mark);
+    });
+
+    const controls = el(".controls");
+    if (controls) {
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "ctrl";
+      clear.setAttribute("data-action", "clear-read");
+      clear.textContent = "Clear marks";
+      clear.addEventListener("click", () => {
+        readSet.clear();
+        dwell.forEach((id) => clearTimeout(id));
+        dwell.clear();
+        persistRead();
+        paintRead();
+        queueScan();
+      });
+
+      controls.prepend(clear);
+    }
+
+    paintRead();
+    addEventListener("scroll", queueScan, { passive: true });
+    addEventListener("resize", queueScan, { passive: true });
+    document.addEventListener("click", (event) => {
+      if (event.target.closest(".card-toggle, [data-action]")) queueScan();
+    });
+    queueScan();
+  }
+
+  /* ---------- tabs ---------------------------------------------------- */
+
+  els(".tabs").forEach((group) => {
+    const tabs = els('[role="tab"]', group);
+    const panels = els('[role="tabpanel"]', group);
+    if (!tabs.length || tabs.length !== panels.length) return;
+
+    function select(index, focus) {
+      tabs.forEach((tab, i) => {
+        const active = i === index;
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+        tab.tabIndex = active ? 0 : -1;
+        panels[i].hidden = !active;
+      });
+      if (focus) tabs[index].focus();
+    }
+
+    let selected = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+    if (selected < 0) selected = 0;
+    select(selected, false);
+
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => {
+        selected = i;
+        select(i, false);
+      });
+      tab.addEventListener("keydown", (event) => {
+        const last = tabs.length - 1;
+        let next = null;
+        if (event.key === "ArrowRight") next = i === last ? 0 : i + 1;
+        else if (event.key === "ArrowLeft") next = i === 0 ? last : i - 1;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = last;
+        if (next === null) return;
+        event.preventDefault();
+        selected = next;
+        select(next, true);
+      });
+    });
+  });
+
+  /* ---------- detail grid dialog ---------------------------------------- */
+
+  let detailDialog = null;
+  let detailAnchor = null;
+  let detailSource = null;
+
+  function ensureDetailDialog() {
+    if (detailDialog) return detailDialog;
+    detailDialog = document.createElement("dialog");
+    detailDialog.className = "doc-dialog";
+    detailDialog.innerHTML =
+      '<div class="doc-dialog-head"><h2></h2>' +
+      '<button type="button" class="doc-dialog-close">Close</button></div>' +
+      '<div class="doc-dialog-body"></div>';
+    document.body.appendChild(detailDialog);
+    el(".doc-dialog-close", detailDialog).addEventListener("click", () => detailDialog.close());
+    detailDialog.addEventListener("close", restoreDetail);
+    return detailDialog;
+  }
+
+  function restoreDetail() {
+    if (detailSource && detailAnchor && detailAnchor.parentNode) {
+      detailAnchor.parentNode.insertBefore(detailSource, detailAnchor);
+      detailAnchor.remove();
+    }
+    detailSource = null;
+    detailAnchor = null;
+  }
+
+  els(".detail-tile").forEach((tile) => {
+    const button = el(".detail-open", tile);
+    const body = el(".detail-body", tile);
+    const title = el(".detail-title", tile);
+    if (!button || !body) return;
+
+    if (!body.id) body.id = "detail-" + Math.random().toString(36).slice(2, 8);
+    button.setAttribute("aria-controls", body.id);
+    button.setAttribute("aria-haspopup", "dialog");
+
+    button.addEventListener("click", () => {
+      const dialog = ensureDetailDialog();
+      restoreDetail();
+      el(".doc-dialog-head h2", dialog).textContent = title ? title.textContent : "Detail";
+      detailSource = body;
+      detailAnchor = document.createComment("detail-anchor");
+      body.parentNode.insertBefore(detailAnchor, body);
+      el(".doc-dialog-body", dialog).replaceChildren(body);
+      dialog.showModal();
+    });
+  });
+
+  /* ---------- lightbox --------------------------------------------------- */
+
+  let lightbox = null;
+  let lbScale = 1;
+  let lbX = 0;
+  let lbY = 0;
+
+  function lbApply() {
+    const stage = el(".lightbox-stage", lightbox);
+    stage.style.setProperty("--lb-scale", String(lbScale));
+    stage.style.setProperty("--lb-x", lbX + "px");
+    stage.style.setProperty("--lb-y", lbY + "px");
+  }
+
+  function lbZoom(factor) {
+    lbScale = Math.min(8, Math.max(1, lbScale * factor));
+    if (lbScale === 1) {
+      lbX = 0;
+      lbY = 0;
+    }
+    lbApply();
+  }
+
+  function ensureLightbox() {
+    if (lightbox) return lightbox;
+    lightbox = document.createElement("dialog");
+    lightbox.className = "lightbox";
+    lightbox.innerHTML =
+      '<div class="lightbox-stage"><img alt=""></div>' +
+      '<p class="lightbox-caption"></p>' +
+      '<div class="lightbox-bar">' +
+      '<button type="button" data-lb="out" aria-label="Zoom out">&minus;</button>' +
+      '<button type="button" data-lb="reset">Reset</button>' +
+      '<button type="button" data-lb="in" aria-label="Zoom in">+</button>' +
+      '<button type="button" data-lb="close">Close</button>' +
+      "</div>";
+    document.body.appendChild(lightbox);
+
+    const stage = el(".lightbox-stage", lightbox);
+
+    lightbox.addEventListener("click", (event) => {
+      const action = event.target.closest("[data-lb]");
+      if (!action) return;
+      const kind = action.getAttribute("data-lb");
+      if (kind === "in") lbZoom(1.4);
+      else if (kind === "out") lbZoom(1 / 1.4);
+      else if (kind === "reset") { lbScale = 1; lbX = 0; lbY = 0; lbApply(); }
+      else lightbox.close();
+    });
+
+    lightbox.addEventListener("keydown", (event) => {
+      if (event.key === "+" || event.key === "=") { event.preventDefault(); lbZoom(1.4); }
+      else if (event.key === "-") { event.preventDefault(); lbZoom(1 / 1.4); }
+      else if (event.key === "0") { event.preventDefault(); lbScale = 1; lbX = 0; lbY = 0; lbApply(); }
+    });
+
+    stage.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      lbZoom(event.deltaY < 0 ? 1.12 : 1 / 1.12);
+    }, { passive: false });
+
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    const pointers = new Map();
+    let pinchStart = 0;
+    let pinchScale = 1;
+
+    stage.addEventListener("pointerdown", (event) => {
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      stage.setPointerCapture(event.pointerId);
+      if (pointers.size === 2) {
+        const [a, b] = Array.from(pointers.values());
+        pinchStart = Math.hypot(a.x - b.x, a.y - b.y);
+        pinchScale = lbScale;
+        dragging = false;
+        return;
+      }
+      if (lbScale > 1) {
+        dragging = true;
+        startX = event.clientX - lbX;
+        startY = event.clientY - lbY;
+        stage.setAttribute("data-panning", "");
+      }
+    });
+
+    stage.addEventListener("pointermove", (event) => {
+      if (!pointers.has(event.pointerId)) return;
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+      if (pointers.size === 2 && pinchStart > 0) {
+        const [a, b] = Array.from(pointers.values());
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        lbScale = Math.min(8, Math.max(1, pinchScale * (dist / pinchStart)));
+        if (lbScale === 1) { lbX = 0; lbY = 0; }
+        lbApply();
+        return;
+      }
+      if (!dragging) return;
+      lbX = event.clientX - startX;
+      lbY = event.clientY - startY;
+      lbApply();
+    });
+
+    const endPointer = (event) => {
+      pointers.delete(event.pointerId);
+      if (pointers.size < 2) pinchStart = 0;
+      if (pointers.size === 0) {
+        dragging = false;
+        stage.removeAttribute("data-panning");
+      }
+    };
+    stage.addEventListener("pointerup", endPointer);
+    stage.addEventListener("pointercancel", endPointer);
+
+    return lightbox;
+  }
+
+  els("a.zoom").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+      event.preventDefault();
+      const dialog = ensureLightbox();
+      const image = el(".lightbox-stage img", dialog);
+      const source = el("img", link);
+      image.src = link.getAttribute("href");
+      image.alt = source ? source.alt : "";
+      const figure = link.closest("figure");
+      const caption = figure ? el("figcaption", figure) : null;
+      el(".lightbox-caption", dialog).textContent = caption ? caption.textContent : "";
+      lbScale = 1;
+      lbX = 0;
+      lbY = 0;
+      lbApply();
+      dialog.showModal();
+    });
+  });
+
+  /* ---------- deep links ------------------------------------------------ */
+
+  function openAncestors(node) {
+    let current = node;
+    while (current && current !== document.body) {
+      if (current.classList && (current.classList.contains("card") || current.classList.contains("reveal"))) {
+        const toggle = el(":scope > .card-head > .card-toggle", current) ||
+          el(":scope > .reveal-toggle", current);
+        if (toggle) setOpen(current, toggle, true);
+      }
+      current = current.parentElement;
+    }
+  }
+
+  function revealHash() {
+    if (root.getAttribute("data-view") === "slides") return;
+    const id = location.hash.slice(1);
+    if (!id) return;
+    const target = document.getElementById(id);
+    if (!target) return;
+    openAncestors(target);
+    target.scrollIntoView({ block: "start" });
+  }
+
+  window.addEventListener("hashchange", revealHash);
+  revealHash();
+})();
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else { boot(); }
+})();
+</script>
+<script>
+(function () {
+  function boot() {
+/* Article presentation: authored cues, never a projection of reading controls. */
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const toggle = document.querySelector('[data-action="toggle-slides"]');
+  if (!toggle) {
+    if (root.dataset.view === "slides") root.removeAttribute("data-view");
+    return;
+  }
+  const $ = (selector, node = document) => node.querySelector(selector);
+  const $$ = (selector, node = document) => Array.from(node.querySelectorAll(selector));
+  const preferences = window.HtmlDocs;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const slides = [];
+  const opening = $(".doc-header:has(> .slide-content)");
+  if (opening) slides.push(opening);
+  const chapters = $$("main .chapter");
+  chapters.forEach((chapter, i) => {
+    chapter.dataset.sectionNumber = String(i + 1).padStart(2, "0");
+    const heading = $(":scope > .chapter-label", chapter);
+    if (heading) heading.dataset.sectionNumber = chapter.dataset.sectionNumber;
+    if ($(":scope > .chapter-label", chapter)) slides.push(chapter);
+    slides.push(...$$(":scope > .card", chapter));
+  });
+  if (!chapters.length) slides.push(...$$("main .card"));
+  const closing = $(".takeaway");
+  if (closing) slides.push(closing);
+  if (!slides.length) {
+    console.error("html-docs: presentation has no slides");
+    return;
+  }
+  slides.forEach((node, i) => { if (!node.id) node.id = "slide-" + (i + 1); });
+  let index = 0;
+  let step = 0;
+  let all = preferences.read("animations") === "all";
+  let timer;
+  let dialog;
+  const inSlides = () => root.dataset.view === "slides";
+  const surface = node => $(":scope > .slide-content", node) || $(":scope > .chapter-label", node);
+  function label(node) {
+    const title = $(":scope > .slide-content .slide-title", node) ||
+      $(":scope > .chapter-label", node) || $(".card-title", node);
+    if (!title) return node.id;
+    const copy = title.cloneNode(true);
+    $$("br", copy).forEach(br => br.replaceWith(" "));
+    return copy.textContent.trim().replace(/\s+/g, " ");
+  }
+  const fragments = () => surface(slides[index]) ? $$(".frag", surface(slides[index])) : [];
+
+  const nav = document.createElement("nav");
+  nav.className = "slide-ui slide-nav";
+  nav.setAttribute("aria-label", "Presentation navigation");
+  nav.innerHTML = '<button type="button" data-slide="prev">Prev</button>' +
+    '<button type="button" data-slide="next">Next</button>' +
+    '<button type="button" data-slide="index">Index</button>';
+  const progress = document.createElement("div");
+  progress.className = "slide-ui slide-progress";
+  progress.setAttribute("aria-live", "polite");
+  const animation = document.createElement("button");
+  animation.type = "button";
+  animation.className = "ctrl";
+  animation.dataset.action = "toggle-animations";
+  animation.textContent = "Animations";
+  $(".controls").appendChild(animation);
+  document.body.append(nav, progress);
+
+  function paintFragments() {
+    const showAll = all || reduced.matches;
+    fragments().forEach((fragment, i) => {
+      const shown = showAll || i < step;
+      fragment.toggleAttribute("data-shown", shown);
+      fragment.setAttribute("aria-hidden", String(!shown));
+    });
+    animation.setAttribute("aria-pressed", String(!showAll));
+    animation.disabled = reduced.matches;
+    animation.setAttribute("aria-label", reduced.matches ?
+      "Animations off: reduced motion preference" : "Animate points one at a time");
+  }
+  function setAnimations(value) {
+    all = value;
+    preferences.write("animations", all ? "all" : "step");
+    step = 0;
+    paintFragments();
+  }
+  function syncUrl() {
+    const url = new URL(location.href);
+    if (inSlides()) url.searchParams.set("view", "slides");
+    else url.searchParams.delete("view");
+    url.hash = slides[index].id;
+    history.replaceState(null, "", url.href);
+  }
+  function focusSlide() {
+    const panel = surface(slides[index]);
+    if (!panel) return;
+    panel.tabIndex = -1;
+    if (panel.classList.contains("slide-content")) panel.setAttribute("role", "group");
+    panel.setAttribute("aria-roledescription", "slide");
+    panel.setAttribute("aria-label", `${index + 1} of ${slides.length}: ${label(slides[index])}`);
+    panel.focus({ preventScroll: true });
+  }
+  function measure() {
+    if (!inSlides()) return;
+    const panel = surface(slides[index]);
+    if (!panel) {
+      console.error("html-docs: missing authored slide-content: #" + slides[index].id);
+    } else if (panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1) {
+      console.warn("html-docs: shorten the authored slide surface: #" + slides[index].id);
+    }
+  }
+  function go(next, atEnd = false) {
+    index = Math.max(0, Math.min(slides.length - 1, next));
+    slides.forEach(node => node.removeAttribute("data-slide-current"));
+    slides[index].setAttribute("data-slide-current", "");
+    step = atEnd ? fragments().length : 0;
+    paintFragments();
+    progress.textContent = `${index + 1} / ${slides.length}`;
+    if (dialog) $$("[data-go]", dialog).forEach((button, i) => button.setAttribute("aria-current", String(i === index)));
+    syncUrl();
+    focusSlide();
+    requestAnimationFrame(measure);
+  }
+  function forward() {
+    if (!all && !reduced.matches && step < fragments().length) {
+      step++;
+      paintFragments();
+    } else go(index + 1);
+  }
+  function back() {
+    if (!all && !reduced.matches && step > 0) {
+      step--;
+      paintFragments();
+    } else go(index - 1, true);
+  }
+  function wake() {
+    root.setAttribute("data-chrome", "awake");
+    clearTimeout(timer);
+    timer = setTimeout(() => root.removeAttribute("data-chrome"), 2400);
+  }
+  function setView(present) {
+    if (present) {
+      document.dispatchEvent(new Event("html-docs:present"));
+      root.dataset.view = "slides";
+      const wanted = slides.findIndex(node => "#" + node.id === location.hash);
+      go(wanted < 0 ? index : wanted);
+      wake();
+    } else {
+      if (inSlides()) root.removeAttribute("data-view");
+      slides.forEach(node => node.removeAttribute("data-slide-current"));
+      $$(".chapter-label").forEach(heading => {
+        ["aria-label", "aria-roledescription", "tabindex"].forEach(name => heading.removeAttribute(name));
+      });
+      const node = slides[index];
+      const cardToggle = $(":scope > .card-head .card-toggle", node);
+      if (cardToggle?.getAttribute("aria-expanded") === "false") cardToggle.click();
+      (cardToggle || toggle).focus({ preventScroll: true });
+      node.scrollIntoView({ block: "start" });
+      syncUrl();
+    }
+    toggle.setAttribute("aria-pressed", String(present));
+    preferences.keepAwake(present);
+  }
+  function openIndex() {
+    if (!dialog) {
+      dialog = document.createElement("dialog");
+      dialog.className = "slide-index";
+      dialog.setAttribute("aria-label", "Slide index");
+      dialog.addEventListener("close", focusSlide);
+      const heading = document.createElement("h2");
+      heading.textContent = "Jump to a slide";
+      const close = document.createElement("button");
+      close.className = "index-close";
+      close.textContent = "Close";
+      close.addEventListener("click", () => dialog.close());
+      const list = document.createElement("ol");
+      slides.forEach((node, i) => {
+        const li = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.go = String(i);
+        button.textContent = `${String(i + 1).padStart(2, "0")}  ${label(node)}`;
+        button.addEventListener("click", () => {
+          dialog.close();
+          go(i);
+        });
+        li.append(button);
+        list.append(li);
+      });
+      dialog.append(heading, close, list);
+      document.body.append(dialog);
+    }
+    $$("[data-go]", dialog).forEach((button, i) => button.setAttribute("aria-current", String(i === index)));
+    dialog.showModal();
+    $('[aria-current="true"]', dialog).focus();
+  }
+  animation.addEventListener("click", () => setAnimations(!all));
+  toggle.addEventListener("click", () => setView(!inSlides()));
+  nav.addEventListener("click", event => {
+    const action = event.target.closest("[data-slide]")?.dataset.slide;
+    if (action === "prev") back();
+    if (action === "next") forward();
+    if (action === "index") openIndex();
+  });
+  document.addEventListener("keydown", event => {
+    if (!inSlides() || $("dialog[open]") || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target.closest("input, select, textarea, [contenteditable]") && event.key !== "Escape") return;
+    if (event.target.closest("button, a") && [" ", "Enter"].includes(event.key)) return;
+    const actions = {
+      ArrowRight: forward, " ": forward, ArrowLeft: back,
+      PageDown: () => go(index + 1), PageUp: () => go(index - 1, true),
+      Home: () => go(0), End: () => go(slides.length - 1, true),
+      o: openIndex, a: () => setAnimations(!all), Escape: () => setView(false),
+      f: () => {
+        const action = document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen();
+        action.catch(() => { progress.textContent += " | Full screen unavailable"; });
+      },
+    };
+    const action = actions[event.key] || actions[event.key.toLowerCase()];
+    if (action) { event.preventDefault(); action(); }
+  });
+  document.addEventListener("click", event => {
+    if (inSlides() && !event.target.closest("button, a, input, select, textarea, dialog")) forward();
+  });
+  let touch;
+  document.addEventListener("touchstart", event => {
+    touch = inSlides() && !event.target.closest("button, a, dialog") ? event.changedTouches[0].clientX : null;
+  }, { passive: true });
+  document.addEventListener("touchend", event => {
+    if (!inSlides() || touch === null) return;
+    const delta = event.changedTouches[0].clientX - touch;
+    touch = null;
+    if (Math.abs(delta) > 45) { if (delta < 0) forward(); else back(); }
+  }, { passive: true });
+  document.addEventListener("mousemove", () => { if (inSlides()) wake(); }, { passive: true });
+  window.addEventListener("resize", measure);
+  window.addEventListener("hashchange", () => {
+    const wanted = slides.findIndex(node => "#" + node.id === location.hash);
+    if (inSlides() && wanted >= 0 && wanted !== index) go(wanted);
+  });
+  reduced.addEventListener("change", paintFragments);
+  paintFragments();
+  if (inSlides() || new URLSearchParams(location.search).get("view") === "slides") setView(true);
+})();
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else { boot(); }
+})();
+</script>
+</head>
+<body>
+
+<div class="controls" role="group" aria-label="Article controls">
+  <button type="button" class="ctrl" data-action="expand-all">Expand all</button>
+  <button type="button" class="ctrl" data-action="collapse-all">Collapse all</button>
+  <button type="button" class="ctrl" data-action="toggle-slides" aria-pressed="false">Slides</button>
+  <button type="button" class="ctrl" data-action="print" aria-label="Save the current view as PDF or print it">PDF</button>
+  <button type="button" class="ctrl" data-action="toggle-print-theme">PDF theme: Light</button>
+  <button type="button" class="ctrl" data-action="toggle-theme">Dark</button>
+  <button type="button" class="ctrl" data-action="toggle-accent">Accent: Blue</button>
+</div>
+
+<div class="doc">
+
+  <header class="doc-header" id="opening">
+    <div class="slide-content slide-content--title">
+      <p class="slide-eyebrow">MCP ARCHITECTURE LAB</p>
+      <h2 class="slide-title">Odstraňte lokální proxy.<br><em>Řiďte identitu mimo sandbox.</em></h2>
+      <p class="slide-lead">Funkční srovnání pěti Azure MCP architektur pro Hermes na ACA Sandboxes.</p>
+    </div>
+    <p class="eyebrow">MCP ARCHITECTURE LAB · SWEDENCENTRAL · 2026-12-03</p>
+    <h1>Azure MCP architektury pro Hermes a Autopilots on Azure</h1>
+    <p class="subtitle">Empirické funkční srovnání pěti topologií (ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway a Hybrid) a pěti autentizačních toků nad sdílenými privátními i veřejnými MCP backendy — bez simulací a bez lokální auth proxy uvnitř agenta.</p>
+  </header>
+
+  <nav class="toc" aria-label="Contents">
+    <p class="toc-label">Obsah</p>
+    <ol>
+      <li><a href="#ch-backends">Experiment a sdílené backendy (B1–B4)</a></li>
+      <li><a href="#ch-scenarios">Funkční srovnání topologií (S1–S5)</a></li>
+      <li><a href="#ch-auth">Matice autentizace a důkazy z whoami()</a></li>
+      <li><a href="#ch-decision">Rozhodovací matice a doporučení</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- CHAPTER 1 -->
+    <section class="chapter" id="ch-backends">
+      <h2 class="chapter-label">1 · EXPERIMENT A SDÍLENÉ BACKENDY (B1–B4)</h2>
+
+      <article class="card card--lead" id="card-overview" data-open>
+        <div class="slide-content">
+          <h2 class="slide-title">Čtyři živé backendy.<br><em>Pět architektur. Nula simulací.</em></h2>
+          <p class="slide-lead">Jeden FastMCP obraz ověřuje JWT claims přes <code>whoami()</code> v každém skoku.</p>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="true">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">Cíl experimentu: ověřit funkčnost, identitu a ovladatelnost bez lokální proxy</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>V projektu <strong>Autopilots on Azure</strong> běží digitální pracovník Hermes v izolovaném ACA Sandboxu a komunikuje s interním VNet MCP serverem i veřejnými nástroji. Tento experiment v subskripci <code>tokubica</code> (region <code>swedencentral</code>, resource group <code>rg-mcp-arch-lab</code>) nasazuje všechny varianty nad stejnými čtyřmi sdílenými backendy a ověřuje, kde lze zcela odstranit lokální loopback auth proxy uvnitř sandboxu.</p>
+          <figure class="figure">
+            <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMTIwIDYyMCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJNQ1AgQXJjaGl0ZWN0dXJlIExhYiB0b3BvbG9neSBjb21wYXJpbmcgUzEtUzUgYWNyb3NzIHNoYXJlZCBiYWNrZW5kcyBCMS1CNCI+DQogIDxkZWZzPg0KICAgIDxzdHlsZT4NCiAgICAgIC5iZyB7IGZpbGw6ICNmYWZhZmE7IH0NCiAgICAgIC5ib3ggeyBmaWxsOiAjZmZmZmZmOyBzdHJva2U6ICNiOGI4Yjg7IHN0cm9rZS13aWR0aDogMS41OyByeDogODsgfQ0KICAgICAgLmJveC1hY2NlbnQgeyBmaWxsOiAjZWVmN2ZjOyBzdHJva2U6ICMwMDZkYTA7IHN0cm9rZS13aWR0aDogMjsgcng6IDg7IH0NCiAgICAgIC5ib3gtdm5ldCB7IGZpbGw6ICNmNGY3Zjk7IHN0cm9rZTogIzAwNmRhMDsgc3Ryb2tlLXdpZHRoOiAxLjU7IHN0cm9rZS1kYXNoYXJyYXk6IDYgNDsgcng6IDEwOyB9DQogICAgICAudGl0bGUgeyBmb250OiA3MDAgMTVweCAtYXBwbGUtc3lzdGVtLCBTZWdvZSBVSSwgc2Fucy1zZXJpZjsgZmlsbDogIzE2MTYxNjsgfQ0KICAgICAgLnN1YiB7IGZvbnQ6IDYwMCAxMnB4IC1hcHBsZS1zeXN0ZW0sIFNlZ29lIFVJLCBzYW5zLXNlcmlmOyBmaWxsOiAjMDA2ZGEwOyB9DQogICAgICAudHh0IHsgZm9udDogNDAwIDExLjVweCAtYXBwbGUtc3lzdGVtLCBTZWdvZSBVSSwgc2Fucy1zZXJpZjsgZmlsbDogIzMzMzMzMzsgfQ0KICAgICAgLm1vbm8geyBmb250OiA1MDAgMTAuNXB4IENvbnNvbGFzLCBtb25vc3BhY2U7IGZpbGw6ICM0NDQ0NDQ7IH0NCiAgICAgIC5hcnJvdyB7IHN0cm9rZTogIzU2NTY1Njsgc3Ryb2tlLXdpZHRoOiAxLjY7IGZpbGw6IG5vbmU7IG1hcmtlci1lbmQ6IHVybCgjYWgpOyB9DQogICAgICAuYXJyb3ctYWNjZW50IHsgc3Ryb2tlOiAjMDA2ZGEwOyBzdHJva2Utd2lkdGg6IDI7IGZpbGw6IG5vbmU7IG1hcmtlci1lbmQ6IHVybCgjYWgtYik7IH0NCiAgICAgIC5iYWRnZSB7IGZpbGw6ICMwMDZkYTA7IHJ4OiA0OyB9DQogICAgICAuYmFkZ2UtdHh0IHsgZm9udDogNzAwIDEwcHggLWFwcGxlLXN5c3RlbSwgU2Vnb2UgVUksIHNhbnMtc2VyaWY7IGZpbGw6ICNmZmZmZmY7IH0NCiAgICA8L3N0eWxlPg0KICAgIDxtYXJrZXIgaWQ9ImFoIiBtYXJrZXJXaWR0aD0iOCIgbWFya2VySGVpZ2h0PSI2IiByZWZYPSI3IiByZWZZPSIzIiBvcmllbnQ9ImF1dG8iPg0KICAgICAgPHBvbHlnb24gcG9pbnRzPSIwIDAsIDggMywgMCA2IiBmaWxsPSIjNTY1NjU2Ii8+DQogICAgPC9tYXJrZXI+DQogICAgPG1hcmtlciBpZD0iYWgtYiIgbWFya2VyV2lkdGg9IjgiIG1hcmtlckhlaWdodD0iNiIgcmVmWD0iNyIgcmVmWT0iMyIgb3JpZW50PSJhdXRvIj4NCiAgICAgIDxwb2x5Z29uIHBvaW50cz0iMCAwLCA4IDMsIDAgNiIgZmlsbD0iIzAwNmRhMCIvPg0KICAgIDwvbWFya2VyPg0KICA8L2RlZnM+DQogIDxyZWN0IGNsYXNzPSJiZyIgd2lkdGg9IjExMjAiIGhlaWdodD0iNjIwIiByeD0iMTIiLz4NCiAgPHRleHQgeD0iMjgiIHk9IjM0IiBjbGFzcz0idGl0bGUiIGZvbnQtc2l6ZT0iMTgiPk1DUCBBcmNoaXRlY3R1cmUgTGFiIOKAlCBEZXBsb3llZCBUb3BvbG9naWVzIChzd2VkZW5jZW50cmFsLCBzdWJzY3JpcHRpb24gdG9rdWJpY2EpPC90ZXh0Pg0KICA8dGV4dCB4PSIyOCIgeT0iNTQiIGNsYXNzPSJ0eHQiPlplcm8gbG9jYWwgbG9vcGJhY2sgYXV0aCBwcm94eSBpbnNpZGUgSGVybWVzOiBBQ0EgU2FuZGJveCBFZ3Jlc3MgUHJveHkgaW5qZWN0cyBVQU1JIHRva2VucyBvciBjYWxscyBleHRlcm5hbCBhZGMuZWdyZXNzLmhvb2svdjEgd2ViaG9vay48L3RleHQ+DQoNCiAgPCEtLSBMZWZ0IGNvbHVtbjogQUNBIFNhbmRib3ggLyBIZXJtZXMgLS0+DQogIDxyZWN0IHg9IjI4IiB5PSI4MCIgd2lkdGg9IjI1MCIgaGVpZ2h0PSI0OTAiIGNsYXNzPSJib3gtYWNjZW50Ii8+DQogIDxyZWN0IHg9IjQyIiB5PSI5NCIgd2lkdGg9IjExMCIgaGVpZ2h0PSIyMCIgY2xhc3M9ImJhZGdlIi8+DQogIDx0ZXh0IHg9IjUwIiB5PSIxMDgiIGNsYXNzPSJiYWRnZS10eHQiPkNMSUVOVCAvIFJVTlRJTUU8L3RleHQ+DQogIDx0ZXh0IHg9IjQyIiB5PSIxMzUiIGNsYXNzPSJ0aXRsZSI+SGVybWVzIG9uIEFDQSBTYW5kYm94PC90ZXh0Pg0KICA8dGV4dCB4PSI0MiIgeT0iMTUzIiBjbGFzcz0ibW9ubyI+bWNwbGFiLXNiZy01c3l4IChWTmV0IHNuZXQtc2FuZGJveCk8L3RleHQ+DQoNCiAgPHJlY3QgeD0iNDQiIHk9IjE3MiIgd2lkdGg9IjIxOCIgaGVpZ2h0PSIxMDgiIGNsYXNzPSJib3giLz4NCiAgPHRleHQgeD0iNTQiIHk9IjE5MiIgY2xhc3M9InN1YiI+UzE6IEVncmVzcyBQcm94eSAoRnVsbCAvIERlbnkpPC90ZXh0Pg0KICA8dGV4dCB4PSI1NCIgeT0iMjEwIiBjbGFzcz0idHh0Ij7igKIgbWFuYWdlZElkZW50aXR5UmVmIChVQU1JKTwvdGV4dD4NCiAgPHRleHQgeD0iNTQiIHk9IjIyNiIgY2xhc3M9InR4dCI+4oCiIFplcm8gbG9jYWwgbG9vcGJhY2sgcHJveHk8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSIyNDIiIGNsYXNzPSJ0eHQiPuKAoiBIZXJtZXMgbmF0aXZlIHRvb2xfc2VhcmNoPC90ZXh0Pg0KICA8dGV4dCB4PSI1NCIgeT0iMjU4IiBjbGFzcz0ibW9ubyI+aWQtbWNwbGFiLXJlYWRvbmx5IC8gb3BlcmF0b3I8L3RleHQ+DQoNCiAgPHJlY3QgeD0iNDQiIHk9IjI5NCIgd2lkdGg9IjIxOCIgaGVpZ2h0PSI5NiIgY2xhc3M9ImJveCIvPg0KICA8dGV4dCB4PSI1NCIgeT0iMzE0IiBjbGFzcz0ic3ViIj5TMS1Ib29rOiBFZ3Jlc3MgV2ViaG9vazwvdGV4dD4NCiAgPHRleHQgeD0iNTQiIHk9IjMzMiIgY2xhc3M9InR4dCI+4oCiIGhvb2tSZWYgLSZndDsgYWRjLmVncmVzcy5ob29rL3YxPC90ZXh0Pg0KICA8dGV4dCB4PSI1NCIgeT0iMzQ4IiBjbGFzcz0idHh0Ij7igKIgRXh0ZXJuYWxpemVkIHRva2VuIG1pbnRpbmc8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSIzNjQiIGNsYXNzPSJ0eHQiPuKAoiBPcHRpb25hbCBBZ2VudCBJZGVudGl0eSBGSUM8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSIzODAiIGNsYXNzPSJtb25vIj5jYS1tY3BsYWItaG9vay01c3l4PC90ZXh0Pg0KDQogIDxyZWN0IHg9IjQ0IiB5PSI0MDQiIHdpZHRoPSIyMTgiIGhlaWdodD0iOTIiIGNsYXNzPSJib3giLz4NCiAgPHRleHQgeD0iNTQiIHk9IjQyNCIgY2xhc3M9InN1YiI+UzI6IEF0dGFjaGVkIENvbm5lY3RvcnM8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSI0NDIiIGNsYXNzPSJ0eHQiPuKAoiAtLWNvbm5lY3Rpb24taWQgKG1heCAxMCk8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSI0NTgiIGNsYXNzPSJ0eHQiPuKAoiBBdXRvIC9yb290Ly5jb3BpbG90L21jcC1jb25maWc8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSI0NzQiIGNsYXNzPSJ0eHQiPuKAoiBDcmVhdGUtdGltZSBpbW11dGFibGU8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSI0ODgiIGNsYXNzPSJtb25vIj5jb3BpbG90IGRpc2sgaW1hZ2U8L3RleHQ+DQoNCiAgPHJlY3QgeD0iNDQiIHk9IjUxMCIgd2lkdGg9IjIxOCIgaGVpZ2h0PSI0NiIgY2xhc3M9ImJveCIvPg0KICA8dGV4dCB4PSI1NCIgeT0iNTMwIiBjbGFzcz0ic3ViIj5EZWxlZ2F0ZWQgVXNlciBDbGllbnQgKE9CTyk8L3RleHQ+DQogIDx0ZXh0IHg9IjU0IiB5PSI1NDYiIGNsYXNzPSJtb25vIj5hZG1pbkB0b21hc29ubGluZS5uZXQgKERhdGEuQWxsKTwvdGV4dD4NCg0KICA8IS0tIE1pZGRsZSBjb2x1bW46IE1lZGlhdGlvbiAvIEdhdGV3YXlzIC0tPg0KICA8cmVjdCB4PSIzNDgiIHk9IjgwIiB3aWR0aD0iMzMwIiBoZWlnaHQ9IjE5NSIgY2xhc3M9ImJveC1hY2NlbnQiLz4NCiAgPHJlY3QgeD0iMzYyIiB5PSI5NCIgd2lkdGg9IjEzMiIgaGVpZ2h0PSIyMCIgY2xhc3M9ImJhZGdlIi8+DQogIDx0ZXh0IHg9IjM3MCIgeT0iMTA4IiBjbGFzcz0iYmFkZ2UtdHh0Ij5TNCAmYW1wOyBTNSBNRURJQVRJT048L3RleHQ+DQogIDx0ZXh0IHg9IjM2MiIgeT0iMTM1IiBjbGFzcz0idGl0bGUiPlN0YW5kYWxvbmUgQXp1cmUgQUkgR2F0ZXdheTwvdGV4dD4NCiAgPHRleHQgeD0iMzYyIiB5PSIxNTMiIGNsYXNzPSJtb25vIj5NaWNyb3NvZnQuQXBpTWFuYWdlbWVudC9haWdhdGV3YXlzQDIwMjYtMTEtMDE8L3RleHQ+DQogIDx0ZXh0IHg9IjM2MiIgeT0iMTczIiBjbGFzcz0idHh0Ij7igKIgQmFja2VuZCBWTmV0IHN1Ym5ldDogc25ldC1haWd3IChyZWFjaGVzIHByaXZhdGUgQjEpPC90ZXh0Pg0KICA8dGV4dCB4PSIzNjIiIHk9IjE5MSIgY2xhc3M9InR4dCI+4oCiIFJvbGUgcHJvZmlsZXM6IG1jcGxhYi1yZWFkb25seSB2cyBtY3BsYWItb3BlcmF0b3I8L3RleHQ+DQogIDx0ZXh0IHg9IjM2MiIgeT0iMjA5IiBjbGFzcz0idHh0Ij7igKIgU2NvcGVkIFJCQUMgKDQwMyBjcm9zcy1kZW5pYWwpICsgYWxsb3dMaXN0L2Jsb2NrTGlzdDwvdGV4dD4NCiAgPHRleHQgeD0iMzYyIiB5PSIyMjciIGNsYXNzPSJ0eHQiPuKAoiBQYXNzd29yZGxlc3MgRW50cmEgT0JPIChtY3BsYWItb2JvKSArIGZhaWxPcGVuPC90ZXh0Pg0KICA8dGV4dCB4PSIzNjIiIHk9IjI0NSIgY2xhc3M9InR4dCI+4oCiIFM1IEh5YnJpZDogbWNwbGFiLWh5YnJpZC10b29sYm94IC0mZ3Q7IEZvdW5kcnkgVG9vbGJveDwvdGV4dD4NCiAgPHRleHQgeD0iMzYyIiB5PSIyNjMiIGNsYXNzPSJtb25vIj5BMzY1IEFnZW50cyAmZ3Q7IFRvb2xzIGdvdmVybmFuY2UgY29tcGF0aWJsZTwvdGV4dD4NCg0KICA8cmVjdCB4PSIzNDgiIHk9IjI5NSIgd2lkdGg9IjMzMCIgaGVpZ2h0PSIxNTAiIGNsYXNzPSJib3giLz4NCiAgPHJlY3QgeD0iMzYyIiB5PSIzMDkiIHdpZHRoPSIxMDgiIGhlaWdodD0iMjAiIGNsYXNzPSJiYWRnZSIvPg0KICA8dGV4dCB4PSIzNzAiIHk9IjMyMyIgY2xhc3M9ImJhZGdlLXR4dCI+UzMgQUdHUkVHQVRJT048L3RleHQ+DQogIDx0ZXh0IHg9IjM2MiIgeT0iMzQ4IiBjbGFzcz0idGl0bGUiPk1pY3Jvc29mdCBGb3VuZHJ5IFRvb2xib3g8L3RleHQ+DQogIDx0ZXh0IHg9IjM2MiIgeT0iMzY2IiBjbGFzcz0ibW9ubyI+bWNwbGFiLWFpLTVzeXggLyBwcm9qZWN0cyAvIG1jcGxhYi1wcm9qZWN0PC90ZXh0Pg0KICA8dGV4dCB4PSIzNjIiIHk9IjM4NiIgY2xhc3M9InR4dCI+4oCiIG1jcGxhYi1zdGFuZGFyZDogdW5pZmllZCB0b29scy9saXN0IChQcm9qZWN0IE1JKTwvdGV4dD4NCiAgPHRleHQgeD0iMzYyIiB5PSI0MDQiIGNsYXNzPSJ0eHQiPuKAoiBtY3BsYWItc2VhcmNoOiBCTTI1IHRvb2xfc2VhcmNoICsgY2FsbF90b29sPC90ZXh0Pg0KICA8dGV4dCB4PSIzNjIiIHk9IjQyMiIgY2xhc3M9InR4dCI+4oCiIG1jcGxhYi1icm9rZW46IHByb3ZlZCAtMzIwMDcgZmFpbC1jbG9zZWQgYmVoYXZpb3I8L3RleHQ+DQogIDx0ZXh0IHg9IjM2MiIgeT0iNDM4IiBjbGFzcz0ibW9ubyI+Tm8gVk5ldCB3aXRob3V0IEJZTyBWTmV0IGNhcGFiaWxpdHkgaG9zdCAobm8gV29yayBJUSk8L3RleHQ+DQoNCiAgPHJlY3QgeD0iMzQ4IiB5PSI0NjUiIHdpZHRoPSIzMzAiIGhlaWdodD0iMTA1IiBjbGFzcz0iYm94Ii8+DQogIDxyZWN0IHg9IjM2MiIgeT0iNDc5IiB3aWR0aD0iMTM2IiBoZWlnaHQ9IjIwIiBjbGFzcz0iYmFkZ2UiLz4NCiAgPHRleHQgeD0iMzcwIiB5PSI0OTMiIGNsYXNzPSJiYWRnZS10eHQiPk1BTkFHRUQgSE9TVElORzwvdGV4dD4NCiAgPHRleHQgeD0iMzYyIiB5PSI1MTgiIGNsYXNzPSJ0aXRsZSI+Q29ubmVjdG9yIE5hbWVzcGFjZSAoY29ubmVjdG9ycy5henVyZS5jb20pPC90ZXh0Pg0KICA8dGV4dCB4PSIzNjIiIHk9IjUzNiIgY2xhc3M9InR4dCI+4oCiIFF1b3RhOiBtYXggNS9zdWJzY3JpcHRpb24gKHJldXNlZCBmc2hvdy1haWd3LXNpNG9ucyk8L3RleHQ+DQogIDx0ZXh0IHg9IjM2MiIgeT0iNTU0IiBjbGFzcz0idHh0Ij7igKIgRW50cmEgVXNlci9Hcm91cCBBY2Nlc3MgUG9saWNpZXM7IE1JIHJlamVjdGVkIDQwMzwvdGV4dD4NCg0KICA8IS0tIFJpZ2h0IGNvbHVtbjogQmFja2VuZHMgQjEtQjQgLS0+DQogIDxyZWN0IHg9Ijc0OCIgeT0iODAiIHdpZHRoPSIzNDQiIGhlaWdodD0iMTM1IiBjbGFzcz0iYm94LXZuZXQiLz4NCiAgPHRleHQgeD0iNzY0IiB5PSIxMDIiIGNsYXNzPSJzdWIiPlBSSVZBVEUgVk5FVCAoMTAuNTUuMC4wLzE2KSDigJQgTk8gUFVCTElDIEFDQ0VTUzwvdGV4dD4NCiAgPHJlY3QgeD0iNzY0IiB5PSIxMTQiIHdpZHRoPSIzMTIiIGhlaWdodD0iODYiIGNsYXNzPSJib3giLz4NCiAgPHRleHQgeD0iNzc2IiB5PSIxMzUiIGNsYXNzPSJ0aXRsZSI+QjEg4oCUIFByaXZhdGUgVk5ldCBGYXN0TUNQPC90ZXh0Pg0KICA8dGV4dCB4PSI3NzYiIHk9IjE1MyIgY2xhc3M9Im1vbm8iPkFDQSBFeHByZXNzIChwdWJsaWNOZXR3b3JrQWNjZXNzOiBEaXNhYmxlZCk8L3RleHQ+DQogIDx0ZXh0IHg9Ijc3NiIgeT0iMTcwIiBjbGFzcz0idHh0Ij5Qcml2YXRlIEVuZHBvaW50ICsgUHJpdmF0ZSBETlMgKyBFbnRyYSBKV1QgY2hlY2s8L3RleHQ+DQogIDx0ZXh0IHg9Ijc3NiIgeT0iMTg2IiBjbGFzcz0ibW9ubyI+d2hvYW1pKCksIGxpc3RfdGlja2V0cywgZ2V0X3RpY2tldCwgY3JlYXRlX3RpY2tldDwvdGV4dD4NCg0KICA8cmVjdCB4PSI3NDgiIHk9IjIzMCIgd2lkdGg9IjM0NCIgaGVpZ2h0PSI5NiIgY2xhc3M9ImJveCIvPg0KICA8dGV4dCB4PSI3NjQiIHk9IjI1MiIgY2xhc3M9InRpdGxlIj5CMiDigJQgUHVibGljIEN1c3RvbSBGYXN0TUNQPC90ZXh0Pg0KICA8dGV4dCB4PSI3NjQiIHk9IjI3MCIgY2xhc3M9Im1vbm8iPkFDQSBFeHByZXNzIChwdWJsaWNOZXR3b3JrQWNjZXNzOiBFbmFibGVkKTwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSIyODgiIGNsYXNzPSJ0eHQiPlNhbWUgY29udGFpbmVyIGltYWdlOyBFbnRyYSB2MS92MiBKV1QgdmVyaWZpY2F0aW9uPC90ZXh0Pg0KICA8dGV4dCB4PSI3NjQiIHk9IjMwNiIgY2xhc3M9Im1vbm8iPkRpcmVjdCBVQU1JLCBIb29rUmVmLCBGb3VuZHJ5IE1JLCBBSSBHYXRld2F5IE9CTzwvdGV4dD4NCg0KICA8cmVjdCB4PSI3NDgiIHk9IjM0MiIgd2lkdGg9IjM0NCIgaGVpZ2h0PSIxMDYiIGNsYXNzPSJib3giLz4NCiAgPHRleHQgeD0iNzY0IiB5PSIzNjQiIGNsYXNzPSJ0aXRsZSI+QjMg4oCUIEhvc3RlZCBCWU8gQ29udGFpbmVyIE1DUDwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSIzODIiIGNsYXNzPSJtb25vIj5Ib3N0ZWRNY3BTZXJ2ZXIgKGlkOiBtY3AtY29udGFpbmVyKTwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSI0MDAiIGNsYXNzPSJ0eHQiPlJ1bnMgbWNwbGFiYWNyNXN5eC9tY3Atc2VydmVyOmxhdGVzdCBvbiBNUyBjb21wdXRlPC90ZXh0Pg0KICA8dGV4dCB4PSI3NjQiIHk9IjQxOCIgY2xhc3M9InR4dCI+UHVibGljbHkgcHVsbGFibGUgaW1hZ2U7IG5vIFZOZXQgcHJldmlldyBzdXBwb3J0IHlldDwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSI0MzQiIGNsYXNzPSJtb25vIj5JbmJvdW5kIEVudHJhIGVkZ2UgYXV0aCAoaHR0cHM6Ly9hcGlodWIuYXp1cmUuY29tKTwvdGV4dD4NCg0KICA8cmVjdCB4PSI3NDgiIHk9IjQ2NCIgd2lkdGg9IjM0NCIgaGVpZ2h0PSIxMDYiIGNsYXNzPSJib3giLz4NCiAgPHRleHQgeD0iNzY0IiB5PSI0ODYiIGNsYXNzPSJ0aXRsZSI+QjQg4oCUIE1hbmFnZWQgQ29ubmVjdG9yICsgMVAgUHVibGljIE1DUDwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSI1MDQiIGNsYXNzPSJ0eHQiPuKAoiBNU04gV2VhdGhlciBDb25maWd1cmFibGUgQ29ubmVjdG9yICgyIGN1cmF0ZWQgb3BzKTwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSI1MjIiIGNsYXNzPSJ0eHQiPuKAoiBNaWNyb3NvZnQgTGVhcm4gTUNQIChhbm9ueW1vdXMgcHVibGljIDFQKTwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSI1NDAiIGNsYXNzPSJtb25vIj5odHRwczovL2xlYXJuLm1pY3Jvc29mdC5jb20vYXBpL21jcDwvdGV4dD4NCiAgPHRleHQgeD0iNzY0IiB5PSI1NTYiIGNsYXNzPSJtb25vIj5DcmVkZW50aWFscyAmYW1wOyByZWZyZXNoIHN0YXkgb3V0c2lkZSBTYW5kYm94PC90ZXh0Pg0KDQogIDwhLS0gQ29ubmVjdGlvbnMgLS0+DQogIDxwYXRoIGNsYXNzPSJhcnJvdy1hY2NlbnQiIGQ9Ik0gMjc4IDE5NSBMIDM0NiAxNTUiLz4NCiAgPHBhdGggY2xhc3M9ImFycm93LWFjY2VudCIgZD0iTSAyNzggMjI1IEwgMzQ2IDM1NSIvPg0KICA8cGF0aCBjbGFzcz0iYXJyb3ciIGQ9Ik0gMjc4IDM0MCBMIDc0NiAyODUiLz4NCiAgPHBhdGggY2xhc3M9ImFycm93IiBkPSJNIDI3OCA0NTAgTCAzNDYgNTE1Ii8+DQogIDxwYXRoIGNsYXNzPSJhcnJvdy1hY2NlbnQiIGQ9Ik0gMjc4IDUzMiBMIDM0NiAyMjUiLz4NCg0KICA8cGF0aCBjbGFzcz0iYXJyb3ctYWNjZW50IiBkPSJNIDY3OCAxNDUgTCA3NDYgMTQ1Ii8+DQogIDxwYXRoIGNsYXNzPSJhcnJvdy1hY2NlbnQiIGQ9Ik0gNjc4IDE5MCBMIDc0NiAyNjgiLz4NCiAgPHBhdGggY2xhc3M9ImFycm93IiBkPSJNIDY3OCAyMjUgTCA3NDYgNDk1Ii8+DQogIDxwYXRoIGNsYXNzPSJhcnJvdy1hY2NlbnQiIGQ9Ik0gNTEzIDI3NSBMIDUxMyAyOTMiLz4NCg0KICA8cGF0aCBjbGFzcz0iYXJyb3ciIGQ9Ik0gNjc4IDM0NSBMIDc0NiAyOTIiLz4NCiAgPHBhdGggY2xhc3M9ImFycm93IiBkPSJNIDY3OCAzOTUgTCA3NDYgNTEwIi8+DQogIDxwYXRoIGNsYXNzPSJhcnJvdyIgZD0iTSA2NzggNTEwIEwgNzQ2IDQwNSIvPg0KICA8cGF0aCBjbGFzcz0iYXJyb3ciIGQ9Ik0gNjc4IDUzNSBMIDc0NiA1MzAiLz4NCjwvc3ZnPg0K" alt="Topologie MCP Architecture Lab se sdílenými backendy B1 až B4 a pěti scénáři S1 až S5">
+            <figcaption>Živá topologie nasazená přes Terraform (azapi) a Python skripty v regionu swedencentral.</figcaption>
+          </figure>
+          <div class="summary-grid">
+            <div class="summary-item">
+              <span class="summary-label">B1 Privátní VNet</span>
+              FastMCP na ACA Express s <code>publicNetworkAccess: Disabled</code>, Private Endpointem a Private DNS; z internetu nedostupný.
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">B2 Veřejný ACA</span>
+              Stejný FastMCP obraz na veřejném ACA Express s Entra v1/v2 JWT validací a nástrojem <code>whoami()</code>.
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">B3 Hosted BYO</span>
+              Stejný obraz nasazený jako <code>HostedMcpServer</code> (<code>mcp-container</code>) v Connector Namespace bez vlastní infrastruktury.
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">B4 Konektor + 1P</span>
+              MSN Weather Configurable Connector (2 vybrané operace) v Connector Namespace a anonymní Microsoft Learn MCP.
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" id="card-b3-hosted-byo">
+        <div class="slide-content">
+          <h2 class="slide-title">Hosted BYO MCP v Connector Namespace funguje — s jasnými limity preview.</h2>
+          <ul class="slide-points">
+            <li class="frag">Kontejner běží na spravované ACA infrastruktuře bez operativy.</li>
+            <li class="frag">Veřejně dostupný obraz, žádný VNet, kvóta 5 namespace na subskripci.</li>
+            <li class="frag">Access Policy akceptuje uživatele (200), ale Managed Identity dostává 403.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">B3 Hosted BYO Container MCP (connectors.azure.com): snadný hosting, tvrdé preview limity</span>
+              <span class="card-sub">Empirická zjištění z nasazení mcplab-b3-hosted-byo-5syx</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Nasazení vlastního kontejneru přes <code>Microsoft.Web/connectorGateways/mcpServerConfigs@2026-05-01-preview</code> s <code>kind: HostedMcpServer</code> a <code>hostedMcpServerId: mcp-container</code> proběhlo na první pokus a platforma automaticky vystavila zabezpečený HTTPS MCP endpoint na Microsoftem spravovaném ACA klastru (<code>aca-mcp-hub-sec</code>).</p>
+          <p>Živé testování však odhalilo čtyři zásadní provozní omezení, která rozhodují o použití v podnikovém prostředí:</p>
+          <ul class="arrow-list">
+            <li><strong>Kvóta 5 Connector Namespace na subskripci</strong>: pokus o vytvoření šestého namespace skončil chybou <code>ConnectorNamespaceSubscriptionQuotaExceeded</code>. Namespace musí být sdílená platformní vrstva, nikoli per-agent zdroj.</li>
+            <li><strong>Pouze veřejně stažitelný obraz a žádný VNet</strong>: preview <code>mcp-container</code> vyžaduje anonymně stažitelný kontejner (<code>anonymousPullEnabled: true</code> na ACR) a zatím nepodporuje VNet integraci ani privátní backendy.</li>
+            <li><strong>Access Policy odmítá Managed Identity (HTTP 403)</strong>: přestože jsme přidali UAMI sandboxu i AI Gateway do Entra Security Group zapsané v Access Policy, volání přes Managed Identity token pro <code>https://apihub.azure.com</code> vrátilo <code>403</code>, zatímco volání s delegovaným tokenem uživatele (<code>admin@tomasonline.net</code>) vrátilo <code>200</code> a všechny 4 nástroje.</li>
+            <li><strong>Edge token nahrazuje původní token</strong>: Connector Namespace ukončuje příchozí Entra OAuth na okraji a do kontejneru předává interní platformní token (<code>tid: 33e01921-...</code>) a hlavičky <code>x-ms-client-principal-*</code>.</li>
+          </ul>
+          <div class="reveal">
+            <button type="button" class="reveal-toggle" aria-expanded="false">Zobrazit přesný ARM kontrakt pro BYO HostedMcpServer</button>
+            <div class="reveal-body">
+              <pre><code>{
+  "kind": "HostedMcpServer",
+  "properties": {
+    "description": "MCP Architecture Lab B3 Hosted BYO Container MCP",
+    "hostedMcpServer": {
+      "hostedMcpServerId": "mcp-container",
+      "configuration": {
+        "MCP_SERVER_LABEL": "b3-connector-hosted-byo",
+        "MCP_AUTH_MODE": "connector_hosted"
+      },
+      "containerImage": {
+        "image": "mcplabacr5syx.azurecr.io/mcp-server:latest",
+        "endpoint": { "route": "/mcp", "port": 8000 }
+      }
+    }
+  }
+}</code></pre>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- CHAPTER 2 -->
+    <section class="chapter" id="ch-scenarios">
+      <h2 class="chapter-label">2 · FUNKČNÍ SROVNÁNÍ TOPOLOGIÍ (S1–S5)</h2>
+
+      <article class="card" id="card-s1">
+        <div class="slide-content">
+          <h2 class="slide-title">S1: ACA Egress Proxy vyřazuje lokální proxy ze hry.</h2>
+          <ul class="slide-points">
+            <li class="frag"><code>defaultAction: Deny</code> + <code>trafficInspection: Full</code> blokuje neznámé cíle (403).</li>
+            <li class="frag"><code>managedIdentityRef</code> injektuje Bearer token mimo microVM.</li>
+            <li class="frag">Funguje pro privátní VNet B1, veřejný B2, Foundry i AI Gateway.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S1 — Direct + ACA Sandbox Egress Proxy (managedIdentityRef)</span>
+              <span class="card-sub">Nulová lokální proxy v Hermesu, plný síťový audit a nativní tool_search</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Uvnitř sandboxu <code>3f8f0879-...</code> připojeného do VNetu (<code>snet-sandbox</code>) jsme spustili čistý HTTP klient bez jediné hlavičky <code>Authorization</code>. Egress proxy na úrovni hypervizoru pro každou cílovou doménu získala čerstvý token přiřazené UAMI (<code>id-mcplab-readonly-5syx</code> nebo <code>id-mcplab-operator-5syx</code>), vložila jej jako <code>Bearer {value}</code> a zalogovala každé rozhodnutí do Egress Decisions auditu.</p>
+          <p>Důležitý konfigurační detail: parametr <code>managedIdentityRef.resource</code> nesmí obsahovat příponu <code>/.default</code> (používá se čisté URI jako <code>https://azure-api.net/aigateway</code> nebo <code>api://c1e57c9e-...</code>). Nezařazený cíl <code>https://example.com/</code> byl okamžitě zamítnut s HTTP <code>403</code>.</p>
+          <p>V Hermesu stačí zapnout nativní <code>tools.tool_search</code> a uvést standardní HTTPS adresy MCP serverů v <code>config.yaml</code> — žádný loopback <code>127.0.0.1</code> proces, žádné secret soubory uvnitř sandboxu.</p>
+          <div class="reveal">
+            <button type="button" class="reveal-toggle" aria-expanded="false">Zobrazit pravidlo ACA Egress Policy a bezproxy Hermes konfiguraci</button>
+            <div class="reveal-body">
+              <pre><code>defaultAction: Deny
+trafficInspection: Full
+rules:
+  - name: b1-private-vnet-mcp-uami
+    match:
+      host: ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io
+    action:
+      type: Transform
+      headers:
+        - operation: Set
+          name: Authorization
+          valueRef:
+            managedIdentityRef:
+              type: UserAssigned
+              identityResourceId: /subscriptions/.../userAssignedIdentities/id-mcplab-readonly-5syx
+              resource: api://c1e57c9e-d457-4647-a806-9dc3983bc9f9
+              format: "Bearer {value}"</code></pre>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" id="card-s2">
+        <div class="slide-content">
+          <h2 class="slide-title">S2: Připojené konektory jsou pohodlné, ale strnulé.</h2>
+          <ul class="slide-points">
+            <li class="frag"><code>--connection-id</code> automaticky zapíše <code>/root/.copilot/mcp-config.json</code>.</li>
+            <li class="frag">Tvrdý limit 10 konektorů, neměnné po vytvoření sandboxu.</li>
+            <li class="frag">Vyžaduje image <code>copilot</code>, <code>claude</code> nebo vlastní privátní disk.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S2 — ACA Sandbox Attached Connectors (--connection-id)</span>
+              <span class="card-sub">Nulová konfigurace klienta za cenu limitu 10 vazeb a přestavby sandboxu při změně</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Příkaz <code>aca sandboxgroup connector add</code> automaticky vyřešil MCP konfiguraci <code>mcplab-msnweather-mcp-5syx</code>, založil odpovídající access policy pro UAMI sandboxu a při vytvoření sandboxu <code>8f128155-...</code> s <code>--connection-id</code> sám vygeneroval klientskou konfiguraci v <code>/root/.copilot/mcp-config.json</code> včetně interního <code>adc</code> endpointu (<code>http://100.64.100.1/mcp</code>).</p>
+          <p>Pro dynamický životní cyklus agentů má ale model dvě praktické brzdy: maximálně <strong>10 konektorů na sandbox</strong> pevně zafixovaných v okamžiku vytvoření (přidání 11. nebo úprava vyžaduje přestavbu sandboxu) a omezení MCP server config vazeb na vybrané diskové obrazy (<code>copilot</code>, <code>claude</code>, privátní disk nebo snapshot).</p>
+        </div>
+      </article>
+
+      <article class="card" id="card-s3">
+        <div class="slide-content">
+          <h2 class="slide-title">S3: Foundry Toolbox září v BM25 vyhledávání, ale padá fail-closed.</h2>
+          <ul class="slide-points">
+            <li class="frag"><code>toolbox_search</code> redukuje seznam nástrojů na <code>tool_search</code> + <code>call_tool</code>.</li>
+            <li class="frag">Jeden nedostupný upstream shodil celý <code>tools/list</code> s chybou <code>-32007</code>.</li>
+            <li class="frag">Pozor na dvojí zabalení s Hermes <code>tool_search</code> a VNet omezení Work IQ.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S3 — Microsoft Foundry Toolbox (standard + toolbox_search)</span>
+              <span class="card-sub">Verzovaný MCP agregátor s projektovou identitou, ale křehkou dostupností</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>V projektu <code>mcplab-project</code> jsme vytvořili čtyři verzované toolboxy a volali je přímo z ACA Sandboxu přes <code>managedIdentityRef</code> (<code>resource: https://ai.azure.com</code>, nulová lokální proxy):</p>
+          <ul class="arrow-list">
+            <li><strong>Standardní <code>mcplab-standard</code></strong>: spojil B2 a Microsoft Learn do 7 nástrojů. Volání <code>b2_public___whoami</code> potvrdilo projektovou System-Assigned Managed Identity (<code>oid: 692a0619-...</code>).</li>
+            <li><strong>Progresivní <code>mcplab-search</code></strong>: s direktivou <code>{"type": "toolbox_search"}</code> vrátil v <code>tools/list</code> pouze meta-nástroje <code>tool_search</code> a <code>call_tool</code>; následné vyhledání a zavolání <code>whoami</code> proběhlo korektně. U Hermesu je nutné nezapínat současně Hermes <code>tools.tool_search</code> i Foundry <code>toolbox_search</code> (zbytečné dvojí zabalení).</li>
+            <li><strong>Výpadek jednoho upstreamu (<code>mcplab-broken</code>)</strong>: přidání jednoho nedostupného MCP serveru způsobilo, že celý <code>tools/list</code> skončil JSON-RPC chybou <code>-32007</code> a nevrátil ani jeden zdravý nástroj (0 ze 7).</li>
+            <li><strong>VNet a Work IQ kompromis</strong>: soukromý VNet pro Foundry Toolbox vyžaduje project-level capability host a Standard Agent BYO VNet; v takto síťově izolovaných projektech navíc není podporován vestavěný Work IQ.</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card" id="card-s4">
+        <div class="slide-content">
+          <h2 class="slide-title">S4: Standalone AI Gateway řeší VNet, RBAC, OBO i failOpen.</h2>
+          <ul class="slide-points">
+            <li class="frag">Privátní <code>snet-aigw</code> dosáhne na izolovaný B1 bez veřejné IP.</li>
+            <li class="frag">Dva profily (<code>readonly</code> vs. <code>operator</code>) oddělené 403 RBAC.</li>
+            <li class="frag"><code>failOpen</code> vrací zdravé nástroje i při pádu volitelného backendu.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S4 — Standalone Azure AI Gateway (Microsoft.ApiManagement/aigateways@2026-11-01)</span>
+              <span class="card-sub">Podniková MCP brána s nativní VNet delegací, rolovou izolací a 10k req/měs zdarma</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Standalone Azure AI Gateway (<code>mcplab-aigw-5syx</code>) nasazená s <code>properties.backend.subnet.id = snet-aigw</code> (delegovaný pro <code>Microsoft.App/environments</code>) úspěšně federovala privátní VNet server B1, veřejný B2 a anonymní Microsoft Learn za jediný koncový bod — a zůstává v bezplatné vrstvě (do 10 000 požadavků/měsíc).</p>
+          <p>Živá verifikace ze sandboxu přes <code>managedIdentityRef</code> (<code>resource: https://azure-api.net/aigateway</code>) prokázala čtyři klíčové podnikové vlastnosti:</p>
+          <ul class="arrow-list">
+            <li><strong>Tvrdá RBAC izolace mezi profily</strong>: <code>id-mcplab-readonly</code> má roli <code>AI Gateway Tools User</code> jen na <code>mcplab-readonly</code> a při pokusu zavolat <code>mcplab-operator</code> dostává HTTP <code>403</code>; naopak <code>id-mcplab-operator</code> dostává HTTP <code>403</code> na <code>mcplab-readonly</code>.</li>
+            <li><strong>Kurátorství nástrojů na bráně</strong>: <code>mcplab-readonly</code> pomocí <code>allowList</code>/<code>blockList</code> úplně skryje <code>create_ticket</code> a přímý pokus o jeho vyvolání zamítá s HTTP <code>400</code> (<code>-32602 Unknown tool</code>), zatímco <code>mcplab-operator</code> bez problému založil tiket <code>INC-1005</code> přímo na privátním VNet serveru B1.</li>
+            <li><strong>Odolnost <code>failOpen</code> vs. Foundry <code>-32007</code></strong>: server <code>mcplab-failopen</code> se stejným rozbitým upstreamem vrátil HTTP <code>200</code>, označil <code>partial: true</code> v metadatech <code>_meta</code> a normálně doručil všechny 4 zdravé nástroje z B2.</li>
+            <li><strong>Bezheslové Entra OBO</strong>: profil <code>mcplab-obo</code> směroval delegovanou identitu <code>admin@tomasonline.net</code> až na privátní VNet B1 bez jediného uloženého client secretu (Federated Identity Credential přes UAMI brány).</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card" id="card-s5">
+        <div class="slide-content">
+          <h2 class="slide-title">S5: Hybrid a Agent 365 governance pro ne-Hermes klienty.</h2>
+          <ul class="slide-points">
+            <li class="frag">AI Gateway před Foundry Toolboxem přidává jednotný RBAC a A365 řízení.</li>
+            <li class="frag">Pro Hermes preferujte nativní <code>tool_search</code> přímo nad S4 bez Foundry vrstvy.</li>
+            <li class="frag">Agent 365 tool-level blokování vyžaduje statický <code>allowList</code>.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S5 — Hybrid (AI Gateway → Foundry Toolbox) a Agent 365 governance</span>
+              <span class="card-sub">Kdy má smysl řetězit obě vrstvy a jak do toho vstupuje Agents &gt; Tools</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Server <code>mcplab-hybrid-toolbox</code> zařadil Foundry Toolbox <code>mcplab-search</code> jako backend Standalone AI Gateway. Z ACA Sandboxu jsme ověřili, že volání <code>tools/list</code> přes AI Gateway vrací přesně dvojici <code>tool_search</code> a <code>call_tool</code>, zatímco identitu volajícího, rate-limiting i audit řídí AI Gateway.</p>
+          <p>Tato hybridní varianta dává smysl především tehdy, když k nástrojům přistupují tenčí klienti bez vlastního progresivního vyhledávání (např. jednoduché chat aplikace nebo M365 Copilot konektory), zatímco pro Hermes je čistší varianta S4 + nativní Hermes <code>tool_search</code>.</p>
+          <p>Pro správu přes <strong>Microsoft Agent 365 (Agents &gt; Tools)</strong> platí důležitý architektonický předpoklad ověřený v dokumentaci: po jednorázovém tenant souhlasu (role <em>A365 MCP Gateway Policy Operator</em>) dokáže Agent 365 inventarizovat AI Gateway MCP servery a blokovat jednotlivé nástroje, ale <strong>nástrojové řízení funguje pouze tehdy, když má MCP server v AI Gateway nastavený statický <code>allowList</code></strong> (dynamický wildcard nestačí).</p>
+        </div>
+      </article>
+    </section>
+
+    <!-- CHAPTER 3 -->
+    <section class="chapter" id="ch-auth">
+      <h2 class="chapter-label">3 · MATICE AUTENTIZACE A DŮKAZY Z WHOAMI()</h2>
+
+      <article class="card" id="card-auth-matrix">
+        <div class="slide-content">
+          <h2 class="slide-title">Všech 5 autentizačních toků empiricky prokázáno přes whoami().</h2>
+          <p class="slide-lead">Nula uložených tajemství uvnitř sandboxu. Nula lokální proxy v Hermesu.</p>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">Pět toků identity od anonymního MCP po bezheslové OBO a externí egress webhook</span>
+              <span class="card-sub">Každý skok potvrzen dekódovanými Entra JWT claims na cílovém backendu</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <figure class="figure">
+            <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMTIwIDQzMCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJFbXBpcmljYWwgd2hvYW1pKCkgaWRlbnRpdHkgcHJvb2YgYWNyb3NzIGFsbCBmaXZlIGF1dGhlbnRpY2F0aW9uIGZsb3dzIj4NCiAgPGRlZnM+DQogICAgPHN0eWxlPg0KICAgICAgLmJnIHsgZmlsbDogI2ZhZmFmYTsgfQ0KICAgICAgLnJvdyB7IGZpbGw6ICNmZmZmZmY7IHN0cm9rZTogI2RlZGVkZTsgc3Ryb2tlLXdpZHRoOiAxLjI7IHJ4OiA4OyB9DQogICAgICAucm93LWhpIHsgZmlsbDogI2VlZjdmYzsgc3Ryb2tlOiAjMDA2ZGEwOyBzdHJva2Utd2lkdGg6IDEuNjsgcng6IDg7IH0NCiAgICAgIC5oZHIgeyBmb250OiA3MDAgMTNweCAtYXBwbGUtc3lzdGVtLCBTZWdvZSBVSSwgc2Fucy1zZXJpZjsgZmlsbDogIzE2MTYxNjsgfQ0KICAgICAgLmNvbCB7IGZvbnQ6IDcwMCAxMXB4IC1hcHBsZS1zeXN0ZW0sIFNlZ29lIFVJLCBzYW5zLXNlcmlmOyBmaWxsOiAjMDA2ZGEwOyBsZXR0ZXItc3BhY2luZzogLjA0ZW07IH0NCiAgICAgIC50eHQgeyBmb250OiA0MDAgMTJweCAtYXBwbGUtc3lzdGVtLCBTZWdvZSBVSSwgc2Fucy1zZXJpZjsgZmlsbDogIzE2MTYxNjsgfQ0KICAgICAgLm1vbm8geyBmb250OiA1MDAgMTFweCBDb25zb2xhcywgbW9ub3NwYWNlOyBmaWxsOiAjMDA2ZGEwOyB9DQogICAgICAub2sgeyBmaWxsOiAjNGM3MTAwOyBmb250OiA3MDAgMTFweCAtYXBwbGUtc3lzdGVtLCBTZWdvZSBVSSwgc2Fucy1zZXJpZjsgfQ0KICAgIDwvc3R5bGU+DQogIDwvZGVmcz4NCiAgPHJlY3QgY2xhc3M9ImJnIiB3aWR0aD0iMTEyMCIgaGVpZ2h0PSI0MzAiIHJ4PSIxMiIvPg0KICA8dGV4dCB4PSIyNCIgeT0iMzQiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLCBTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNyIgZm9udC13ZWlnaHQ9IjcwMCIgZmlsbD0iIzE2MTYxNiI+RW1waXJpY2FsIElkZW50aXR5IFZlcmlmaWNhdGlvbiBNYXRyaXgg4oCUIExpdmUgd2hvYW1pKCkgQ2xhaW1zIFByb29mPC90ZXh0Pg0KICA8dGV4dCB4PSIyNCIgeT0iNTQiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLCBTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxMiIgZmlsbD0iIzU2NTY1NiI+Q2FwdHVyZWQgZGlyZWN0bHkgZnJvbSBsaXZlIGRlcGxveWVkIGVuZHBvaW50cyBpbiBzd2VkZW5jZW50cmFsICgyMDI2LTEyLTAzLCBzY3JpcHRzL3ZlcmlmeS5weSk8L3RleHQ+DQoNCiAgPHRleHQgeD0iMzYiIHk9Ijg0IiBjbGFzcz0iY29sIj5BVVRIIEZMT1c8L3RleHQ+DQogIDx0ZXh0IHg9IjI2NSIgeT0iODQiIGNsYXNzPSJjb2wiPlRPS0VOIElOSkVDVElPTiBNRUNIQU5JU008L3RleHQ+DQogIDx0ZXh0IHg9IjUzMCIgeT0iODQiIGNsYXNzPSJjb2wiPkVNUElSSUNBTCBCQUNLRU5EIE9CU0VSVkFUSU9OICh3aG9hbWkpPC90ZXh0Pg0KICA8dGV4dCB4PSI5NzAiIHk9Ijg0IiBjbGFzcz0iY29sIj5MT0NBTCBQUk9YWT88L3RleHQ+DQoNCiAgPCEtLSBSb3cgMSAtLT4NCiAgPHJlY3QgeD0iMjQiIHk9Ijk2IiB3aWR0aD0iMTA3MiIgaGVpZ2h0PSI1NCIgY2xhc3M9InJvdyIvPg0KICA8dGV4dCB4PSIzNiIgeT0iMTE5IiBjbGFzcz0iaGRyIj4xLiBBbm9ueW1vdXMgLyBQdWJsaWMgMVA8L3RleHQ+DQogIDx0ZXh0IHg9IjM2IiB5PSIxMzciIGNsYXNzPSJ0eHQiPk1TIExlYXJuIE1DUDwvdGV4dD4NCiAgPHRleHQgeD0iMjY1IiB5PSIxMTkiIGNsYXNzPSJ0eHQiPkFDQSBFZ3Jlc3MgQWxsb3cgcnVsZSAobm8gdG9rZW4pPC90ZXh0Pg0KICA8dGV4dCB4PSIyNjUiIHk9IjEzNyIgY2xhc3M9Im1vbm8iPmhvc3Q6IGxlYXJuLm1pY3Jvc29mdC5jb20vYXBpL21jcCo8L3RleHQ+DQogIDx0ZXh0IHg9IjUzMCIgeT0iMTE5IiBjbGFzcz0idHh0Ij5IVFRQIDIwMCDigJQgMyBkb2NzIHRvb2xzIHJldHVybmVkPC90ZXh0Pg0KICA8dGV4dCB4PSI1MzAiIHk9IjEzNyIgY2xhc3M9Im1vbm8iPmRlZmF1bHRBY3Rpb246IERlbnkgYmxvY2tzIGV4YW1wbGUuY29tICg0MDMpPC90ZXh0Pg0KICA8dGV4dCB4PSI5NzAiIHk9IjEyOCIgY2xhc3M9Im9rIj5OT05FICgwKTwvdGV4dD4NCg0KICA8IS0tIFJvdyAyIC0tPg0KICA8cmVjdCB4PSIyNCIgeT0iMTYwIiB3aWR0aD0iMTA3MiIgaGVpZ2h0PSI1OCIgY2xhc3M9InJvdy1oaSIvPg0KICA8dGV4dCB4PSIzNiIgeT0iMTgzIiBjbGFzcz0iaGRyIj4yLiBTYW5kYm94IFVBTUkgKEVncmVzcyk8L3RleHQ+DQogIDx0ZXh0IHg9IjM2IiB5PSIyMDEiIGNsYXNzPSJ0eHQiPkRpcmVjdCBCMSBWTmV0LCBCMiwgUzMsIFM0PC90ZXh0Pg0KICA8dGV4dCB4PSIyNjUiIHk9IjE4MyIgY2xhc3M9InR4dCI+QUNBIFRyYW5zZm9ybSBtYW5hZ2VkSWRlbnRpdHlSZWY8L3RleHQ+DQogIDx0ZXh0IHg9IjI2NSIgeT0iMjAxIiBjbGFzcz0ibW9ubyI+Zm9ybWF0OiAiQmVhcmVyIHt2YWx1ZX0iIChubyAvLmRlZmF1bHQpPC90ZXh0Pg0KICA8dGV4dCB4PSI1MzAiIHk9IjE4MyIgY2xhc3M9InR4dCI+QjEgVk5ldCB2ZXJpZmllZCB2MiBKV1QgKHRva2VuX3ZlcmlmaWVkPXRydWUpPC90ZXh0Pg0KICA8dGV4dCB4PSI1MzAiIHk9IjIwMSIgY2xhc3M9Im1vbm8iPm9pZD1iMGRiOWRkOS4uLiAoaWQtbWNwbGFiLXJlYWRvbmx5LTVzeXgpPC90ZXh0Pg0KICA8dGV4dCB4PSI5NzAiIHk9IjE5MiIgY2xhc3M9Im9rIj5OT05FICgwKTwvdGV4dD4NCg0KICA8IS0tIFJvdyAzIC0tPg0KICA8cmVjdCB4PSIyNCIgeT0iMjI4IiB3aWR0aD0iMTA3MiIgaGVpZ2h0PSI1NCIgY2xhc3M9InJvdyIvPg0KICA8dGV4dCB4PSIzNiIgeT0iMjUxIiBjbGFzcz0iaGRyIj4zLiBDb25uZWN0aW9uLU1hbmFnZWQ8L3RleHQ+DQogIDx0ZXh0IHg9IjM2IiB5PSIyNjkiIGNsYXNzPSJ0eHQiPkNvbm5lY3RvciBOUyAoQjQgKyBCMyk8L3RleHQ+DQogIDx0ZXh0IHg9IjI2NSIgeT0iMjUxIiBjbGFzcz0idHh0Ij5TdG9yZWQgY29ubmVjdGlvbiAvIFMyIC0tY29ubmVjdGlvbi1pZDwvdGV4dD4NCiAgPHRleHQgeD0iMjY1IiB5PSIyNjkiIGNsYXNzPSJtb25vIj5hcGlodWIuYXp1cmUuY29tIGVkZ2UgT0F1dGg8L3RleHQ+DQogIDx0ZXh0IHg9IjUzMCIgeT0iMjUxIiBjbGFzcz0idHh0Ij5QcmFndWUgd2VhdGhlciBPSzsgQjMgZ2V0cyBwbGF0Zm9ybSBlZGdlIHRva2VuPC90ZXh0Pg0KICA8dGV4dCB4PSI1MzAiIHk9IjI2OSIgY2xhc3M9Im1vbm8iPkNhdmVhdDogVXNlciB0b2tlbiBPSyAoMjAwKSwgTUkgcmVqZWN0ZWQgKDQwMyk8L3RleHQ+DQogIDx0ZXh0IHg9Ijk3MCIgeT0iMjYwIiBjbGFzcz0ib2siPk5PTkUgKDApPC90ZXh0Pg0KDQogIDwhLS0gUm93IDQgLS0+DQogIDxyZWN0IHg9IjI0IiB5PSIyOTIiIHdpZHRoPSIxMDcyIiBoZWlnaHQ9IjU4IiBjbGFzcz0icm93LWhpIi8+DQogIDx0ZXh0IHg9IjM2IiB5PSIzMTUiIGNsYXNzPSJoZHIiPjQuIERlbGVnYXRlZCBVc2VyIE9CTzwvdGV4dD4NCiAgPHRleHQgeD0iMzYiIHk9IjMzMyIgY2xhc3M9InR4dCI+QUkgR2F0ZXdheSBtY3BsYWItb2JvPC90ZXh0Pg0KICA8dGV4dCB4PSIyNjUiIHk9IjMxNSIgY2xhc3M9InR4dCI+dG9rZW5FeGNoYW5nZTogZW50cmFPbkJlaGFsZk9mIChGSUMpPC90ZXh0Pg0KICA8dGV4dCB4PSIyNjUiIHk9IjMzMyIgY2xhc3M9Im1vbm8iPnNjb3BlOiBhaS5nYXRld2F5LmF6dXJlLmNvbS9EYXRhLkFsbDwvdGV4dD4NCiAgPHRleHQgeD0iNTMwIiB5PSIzMTUiIGNsYXNzPSJ0eHQiPkIxIFZOZXQgJmFtcDsgQjIgc2VlIHJlYWwgdXNlciAoemVybyBjbGllbnQgc2VjcmV0cyk8L3RleHQ+DQogIDx0ZXh0IHg9IjUzMCIgeT0iMzMzIiBjbGFzcz0ibW9ubyI+dXBuPWFkbWluQHRvbWFzb25saW5lLm5ldCBzY3A9dXNlcl9pbXBlcnNvbmF0aW9uPC90ZXh0Pg0KICA8dGV4dCB4PSI5NzAiIHk9IjMyNCIgY2xhc3M9Im9rIj5OT05FICgwKTwvdGV4dD4NCg0KICA8IS0tIFJvdyA1IC0tPg0KICA8cmVjdCB4PSIyNCIgeT0iMzYwIiB3aWR0aD0iMTA3MiIgaGVpZ2h0PSI1OCIgY2xhc3M9InJvdy1oaSIvPg0KICA8dGV4dCB4PSIzNiIgeT0iMzgzIiBjbGFzcz0iaGRyIj41LiBFZ3Jlc3MgV2ViaG9vayAoRklDKTwvdGV4dD4NCiAgPHRleHQgeD0iMzYiIHk9IjQwMSIgY2xhc3M9InR4dCI+QWdlbnQgSWRlbnRpdHkgLyBCcm9rZXI8L3RleHQ+DQogIDx0ZXh0IHg9IjI2NSIgeT0iMzgzIiBjbGFzcz0idHh0Ij5ob29rUmVmIC0mZ3Q7IGFkYy5lZ3Jlc3MuaG9vay92MSAoUkVTVCk8L3RleHQ+DQogIDx0ZXh0IHg9IjI2NSIgeT0iNDAxIiBjbGFzcz0ibW9ubyI+Y2FjaGVUdGxTZWNvbmRzOiA2MCwgVHJhbnNmb3JtIGhlYWRlcnM8L3RleHQ+DQogIDx0ZXh0IHg9IjUzMCIgeT0iMzgzIiBjbGFzcz0idHh0Ij5CMiBzZWVzIGV4dGVybmFsIGJyb2tlciBPSUQgKyBob29rIGhlYWRlcnM8L3RleHQ+DQogIDx0ZXh0IHg9IjUzMCIgeT0iNDAxIiBjbGFzcz0ibW9ubyI+b2lkPTE0MzI1MTJlLi4uIChpZC1tY3BsYWItd2ViaG9vayAhPSBzYW5kYm94KTwvdGV4dD4NCiAgPHRleHQgeD0iOTcwIiB5PSIzOTIiIGNsYXNzPSJvayI+Tk9ORSAoMCk8L3RleHQ+DQo8L3N2Zz4NCg==" alt="Matice pěti ověřených autentizačních toků a výsledky whoami()">
+            <figcaption>Empirické důkazy ze spuštění <code>uv run python -m scripts.verify</code> dne 2026-12-03.</figcaption>
+          </figure>
+          <p>Klíčový praktický poznatek z OBO testu: zatímco starší APIM / app-only UAMI volání na Standalone AI Gateway používají publikum <code>https://azure-api.net/aigateway</code>, delegovaný uživatel pro Entra On-Behalf-Of (<code>tokenExchange: entraOnBehalfOf</code>) musí vyžádat v2 scope <strong><code>https://ai.gateway.azure.com/Data.All</code></strong> (aplikace <code>18550318-e177-4205-a743-6816d6fcdc3f</code>). Po přepnutí na tento scope prošlo OBO hladce skrz AI Gateway i privátní VNet až na B1 a vrátilo <code>preferred_username: admin@tomasonline.net</code> s <code>scp: user_impersonation</code>.</p>
+          <div class="reveal">
+            <button type="button" class="reveal-toggle" aria-expanded="false">Zobrazit surové claims z živého výstupu scripts/verify.py</button>
+            <div class="reveal-body">
+              <pre><code>1. Anonymous (MS Learn)     -> HTTP 200, 3 tools; example.com -> HTTP 403 (defaultAction: Deny)
+2. Sandbox UAMI -> B1 VNet  -> token_verified=true, oid=b0db9dd9-ab58-4e8c-ae99-90249cadc139 (id-mcplab-readonly)
+3. Connector NS (B4 + B3)   -> Prague weather OK; B3 user token HTTP 200, MI token HTTP 403
+4. AI Gateway OBO -> B1     -> token_verified=true, identity_kind=delegated_user,
+                               oid=a12de0c7-f871-4bbe-b037-780688a5666d (admin@tomasonline.net),
+                               azp=ccb95b6c-1036-494d-b9d9-9d6e5965c54c (mcplab-5syx-token-exchange),
+                               scp=user_impersonation, ver=2.0
+5. Egress Webhook (hookRef) -> token_verified=true, oid=1432512e-b3b5-46b5-9331-0b62a4f6982c (id-mcplab-webhook),
+                               X-Egress-Hook-Identity=adc.egress.hook/v1:webhook_broker_uami,
+                               X-Hook-Proxy-Caller-Oid=b0db9dd9-ab58-4e8c-ae99-90249cadc139</code></pre>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" id="card-hookref">
+        <div class="slide-content">
+          <h2 class="slide-title">hookRef (adc.egress.hook/v1) přesouvá i Agent Identity mimo sandbox.</h2>
+          <ul class="slide-points">
+            <li class="frag">Egress proxy volá externí HTTPS službu s vlastním <code>authHeaders</code> tokenem.</li>
+            <li class="frag">Webhook vrací <code>Transform</code> s vyměněným tokenem a <code>cacheTtlSeconds: 60</code>.</li>
+            <li class="frag">Pozor: <code>aca</code> CLI preview.4 odmítá <code>hookRef</code>; data-plane <code>2026-09-01-preview</code> funguje.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">Externí ACA Egress Webhook (hookRef) pro Agent Identity / Agent User</span>
+              <span class="card-sub">Jak eliminovat lokální proxy i tam, kde nestačí jednoduchý managedIdentityRef</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Statické pravidlo <code>managedIdentityRef</code> umí vydat pouze app-only token přiřazené Managed Identity — nestačí pro dvoukrokovou výměnu Entra Agent Identity (<code>fmi_path</code>) ani Agent User (<code>user_fic</code>). Nasadili jsme proto lehkou službu <code>ca-mcplab-hook-5syx</code> implementující kontrakt <code>adc.egress.hook/v1</code> (s volitelnými proměnnými <code>AGENT_BLUEPRINT_CLIENT_ID</code> a <code>AGENT_IDENTITY_CLIENT_ID</code> pro napojení existující Agent Identity bez zásahu Global Admina).</p>
+          <p>Živý test ze sandboxu <code>0df866b3-...</code> potvrdil celý řetězec: egress proxy se autentizovala k webhooku identitou sandboxu (<code>b0db9dd9-...</code>), webhook vygeneroval token jiné externí identity (<code>1432512e-...</code>), vrátil <code>decision.type: Transform</code> s <code>cacheTtlSeconds: 60</code> a backend B2 přijal ověřený JWT s hlavičkami <code>X-Egress-Hook-Identity</code> a <code>X-Hook-Sandbox-Id</code> — bez jediné řádky autentizačního kódu uvnitř Hermesu.</p>
+          <p><strong>Důležitý praktický nález pro nástroje</strong>: aktuální CLI <code>aca 1.0.0-preview.4</code> používá API verzi <code>2026-02-01-preview</code>, jejíž klient vyžaduje pole <code>action</code> a u <code>hookRef</code> hlásí chybu deserializace. Přímé volání data-plane REST API <code>https://management.swedencentral.azuredevcompute.io/...?api-version=2026-09-01-preview</code> (audience <code>https://management.azuredevcompute.io</code>) však funguje spolehlivě jak pro <code>/egresspolicy</code>, tak pro <code>/executeShellCommand</code>.</p>
+        </div>
+      </article>
+    </section>
+
+    <!-- CHAPTER 4 -->
+    <section class="chapter" id="ch-decision">
+      <h2 class="chapter-label">4 · ROZHODOVACÍ MATICE A DOPORUČENÍ</h2>
+
+      <article class="card" id="card-comparison-table">
+        <div class="slide-content">
+          <h2 class="slide-title">Jedna tabulka pro rychlé architektonické rozhodnutí.</h2>
+          <ul class="slide-points">
+            <li class="frag">Privátní VNet bez kompromisů: S1 a S4.</li>
+            <li class="frag">RBAC oddělení rolí + <code>failOpen</code> + OBO + A365: pouze S4 (a S5).</li>
+            <li class="frag">Nulová lokální proxy v Hermesu: splňují všechny varianty S1–S5.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">Kompletní funkční srovnávací tabulka variant S1–S5</span>
+              <span class="card-sub">Výhody, nevýhody, autentizace, VNet, odolnost a spravovatelnost</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <table>
+            <thead>
+              <tr>
+                <th>Kritérium</th>
+                <th>S1: Direct + Egress Proxy</th>
+                <th>S2: Attached Connectors</th>
+                <th>S3: Foundry Toolbox</th>
+                <th>S4: Standalone AI Gateway</th>
+                <th>S5: Hybrid (AIGW → Toolbox)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Lokální proxy v Hermesu</strong></td>
+                <td>Odstraněna (0)</td>
+                <td>Odstraněna (0)</td>
+                <td>Odstraněna (přes S1 egress)</td>
+                <td>Odstraněna (přes S1 egress)</td>
+                <td>Odstraněna (přes S1 egress)</td>
+              </tr>
+              <tr>
+                <td><strong>Privátní VNet backend (B1)</strong></td>
+                <td>Ano (nativní <code>snet-sandbox</code>)</td>
+                <td>Ne (Connector NS bez VNetu)</td>
+                <td>Složité (BYO VNet cap. host; ztráta Work IQ)</td>
+                <td>Ano (nativní <code>snet-aigw</code>)</td>
+                <td>Jen pro backendy za AIGW</td>
+              </tr>
+              <tr>
+                <td><strong>Federace více MCP za 1 URL</strong></td>
+                <td>Ne (klient drží N URL)</td>
+                <td>Ne (až 10 URL při startu)</td>
+                <td>Ano (verzovaný toolbox)</td>
+                <td>Ano (jmenné prostory + kurátorství)</td>
+                <td>Ano (dvouvrstvá federace)</td>
+              </tr>
+              <tr>
+                <td><strong>RBAC izolace rolí (403)</strong></td>
+                <td>Až na cílových backendech</td>
+                <td>Na úrovni konektoru</td>
+                <td>Hrubá (projektová role Foundry User)</td>
+                <td>Granulární per MCP profil (ověřeno 403)</td>
+                <td>Granulární na vrstvě AIGW</td>
+              </tr>
+              <tr>
+                <td><strong>Výpadek 1 upstreamu</strong></td>
+                <td>Izolovaný per server</td>
+                <td>Izolovaný per server</td>
+                <td>Fail-closed (<code>-32007</code>, 0 nástrojů)</td>
+                <td>Konfigurovatelný <code>failOpen</code> (<code>partial: true</code>)</td>
+                <td>Dědí chování Toolboxu uvnitř</td>
+              </tr>
+              <tr>
+                <td><strong>Delegované OBO</strong></td>
+                <td>Ne (jen přes <code>hookRef</code>)</td>
+                <td>Konektorové OAuth / vlastník</td>
+                <td>UserEntraToken (vyžaduje Foundry aud)</td>
+                <td>Nativní bezheslové Entra OBO (FIC)</td>
+                <td>Komplikované (2 skoky)</td>
+              </tr>
+              <tr>
+                <td><strong>Agent Identity / Agent User</strong></td>
+                <td>Ano přes <code>hookRef</code> webhook</td>
+                <td>Ne (MI odmítáno 403 u MCP)</td>
+                <td>Omezené</td>
+                <td>Ano (kombinace <code>hookRef</code> + AIGW)</td>
+                <td>Ano přes <code>hookRef</code></td>
+              </tr>
+              <tr>
+                <td><strong>Progresivní tool_search</strong></td>
+                <td>Nativní v Hermesu</td>
+                <td>Nativní v klientovi</td>
+                <td>Serverový BM25 (<code>toolbox_search</code>)</td>
+                <td>Nativní v Hermesu (čisté, bez duplicity)</td>
+                <td>Serverový BM25 přes AIGW</td>
+              </tr>
+              <tr>
+                <td><strong>Agent 365 governance</strong></td>
+                <td>Ne</td>
+                <td>Částečná (Connector NS)</td>
+                <td>Foundry guardrails</td>
+                <td>Plná (<code>Agents &gt; Tools</code> + statický allowList)</td>
+                <td>Plná na vrstvě AIGW</td>
+              </tr>
+              <tr>
+                <td><strong>Jednoduchost a cena</strong></td>
+                <td>Nejvyšší jednoduchost ($0 navíc)</td>
+                <td>Velmi snadné, ale limit 10 &amp; neměnné</td>
+                <td>Střední (vázáno na Foundry projekt)</td>
+                <td>Vysoká ovladatelnost ($0 do 10k req/měs)</td>
+                <td>Nejvyšší provozní složitost</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card" id="card-recommendations">
+        <div class="slide-content">
+          <h2 class="slide-title">Dvě jasná doporučení podle typu nasazení.</h2>
+          <ul class="slide-points">
+            <li class="frag">Osobní Hermes: S1 (Egress Proxy) + Connector NS + Hermes <code>tool_search</code>.</li>
+            <li class="frag">Podnikové Autopilots: S4 (Standalone AI Gateway) + Egress Proxy + <code>hookRef</code>.</li>
+            <li class="frag">S3 / S5 jen pro tenké ne-Hermes klienty bez vlastního <code>tool_search</code>.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">Rozhodovací průvodce: Osobní Hermes vs. Enterprise Autopilots on Azure</span>
+              <span class="card-sub">Konkrétní doporučená cílová architektura bez zbytečných vrstev</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <div class="detail-grid">
+            <div class="detail-tile">
+              <button type="button" class="detail-open">
+                <span class="detail-title">Osobní Hermes (1 uživatel)</span>
+                <span class="detail-summary">Zvolte S1 (ACA Egress Proxy) + S2/Connector Namespace pro SaaS konektory a nechte <code>tool_search</code> v Hermesu.</span>
+                <span class="detail-more" aria-hidden="true">Detaily</span>
+              </button>
+              <div class="detail-body">
+                <p>Pro osobního asistenta s několika nástroji je zbytečné provozovat centrální bránu. ACA Sandbox Egress Proxy s <code>defaultAction: Deny</code> a <code>managedIdentityRef</code> zcela odstraní lokální loopback proxy, ochrání odchozí provoz a bez problémů se spojí s privátním VNet MCP i veřejným MS Learn. Pro osobní SaaS konektory (GitHub, kalendář, pošta) využijte Connector Namespace (s vědomím kvóty 5/subskripci a toho, že Hosted BYO MCP zatím nepodporuje VNet ani MI Access Policy).</p>
+              </div>
+            </div>
+            <div class="detail-tile">
+              <button type="button" class="detail-open">
+                <span class="detail-title">Enterprise Autopilots on Azure</span>
+                <span class="detail-summary">Zvolte S4 (Standalone AI Gateway s VNet <code>snet-aigw</code>) + ACA Egress Proxy (<code>managedIdentityRef</code> / <code>hookRef</code>).</span>
+                <span class="detail-more" aria-hidden="true">Detaily</span>
+              </button>
+              <div class="detail-body">
+                <p>Pro podnikové digitální pracovníky potřebujete současně privátní VNet dostupnost, přísné oddělení rolí (read-only vs. operator vynucené 403 RBAC), kurátorství konkrétních nástrojů, bezheslové delegované OBO, odolnost <code>failOpen</code> při výpadku jednoho z upstreamů a připravenost na Microsoft Agent 365 (<code>Agents &gt; Tools</code> se statickým <code>allowList</code>). Všechny tyto požadavky splňuje jediný zdroj: <code>Microsoft.ApiManagement/aigateways@2026-11-01</code>. Kde digitální pracovník potřebuje Entra Agent Identity / Agent User výměnu, přesuňte ji z lokální proxy uvnitř sandboxu do externího <code>adc.egress.hook/v1</code> webhooku.</p>
+              </div>
+            </div>
+            <div class="detail-tile">
+              <button type="button" class="detail-open">
+                <span class="detail-title">Kdy použít S3 / S5 (Foundry Toolbox)</span>
+                <span class="detail-summary">Pouze když vaše klienty nemají vlastní progresivní <code>tool_search</code> nebo stavíte přímo na Foundry Hosted Agents.</span>
+                <span class="detail-more" aria-hidden="true">Detaily</span>
+              </button>
+              <div class="detail-body">
+                <p>Foundry Toolbox je skvělý pro jednoduché klienty bez lokálního vyhledávání nástrojů díky serverovému BM25 <code>toolbox_search</code>. Pro Hermes ale přináší riziko dvojího zabalení meta-nástrojů, tvrdé fail-closed chování při jediném nedostupném serveru (<code>-32007</code>) a složitější VNet síťování (které navíc vylučuje vestavěný Work IQ). Pokud jej musíte vystavit pod jednotnou podnikovou politikou, zařaďte jej za Standalone AI Gateway (S5).</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+  </main>
+
+  <section class="takeaway" id="closing">
+    <p>Pro osobního Hermesu stačí ACA Sandbox Egress Proxy (S1) bez lokální proxy; pro podnikové Autopilots on Azure vítězí Standalone Azure AI Gateway (S4) v kombinaci s Egress Proxy a externím <code>hookRef</code> webhookem.</p>
+    <div class="slide-content slide-content--end">
+      <p class="slide-eyebrow">Závěr</p>
+      <h2 class="slide-title">Osobní Hermes: S1.<br><em>Enterprise Autopilots: S4 + hookRef.</em></h2>
+    </div>
+  </section>
+
+  <footer class="doc-footer">
+    <span>MCP Architecture Lab · Ověřeno naživo v Azure Sweden Central (tokubica / rg-mcp-arch-lab) · 2026-12-03</span>
+  </footer>
+
+</div>
+</body>
+</html>

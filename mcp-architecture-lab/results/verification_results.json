@@ -1,0 +1,1325 @@
+{
+  "verified_at_utc": "2026-12-03T08:05:00.908056+00:00",
+  "environment": {
+    "subscription": "tokubica",
+    "location": "swedencentral",
+    "resource_group": "rg-mcp-arch-lab",
+    "suffix": "5syx",
+    "identities": {
+      "deployer_user_oid": "a12de0c7-f871-4bbe-b037-780688a5666d",
+      "sandbox_readonly_uami_oid": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+      "sandbox_operator_uami_oid": "4dddfd57-3d97-4b11-a0db-581f293429a7",
+      "aigw_uami_oid": "23f26f03-bf28-45fe-9b07-db8836a4b19e",
+      "webhook_uami_oid": "1432512e-b3b5-46b5-9331-0b62a4f6982c"
+    }
+  },
+  "backends": {
+    "b1_private_vnet": {
+      "url": "https://ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io/mcp",
+      "public_internet_blocked": true,
+      "public_probe_error": "[WinError 10054] An existing connection was forcibly closed by the remote host"
+    },
+    "b2_public_express": {
+      "url": "https://ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/mcp",
+      "anonymous_rejected_401": true
+    },
+    "b3_connector_hosted_byo": {
+      "url": "https://app-28.swedencentral.logic.azure.com/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-b3-hosted-byo-5syx/mcp",
+      "anonymous_rejected_401": true,
+      "anonymous_status": 401,
+      "user_token_tools": [
+        "whoami",
+        "list_tickets",
+        "get_ticket",
+        "create_ticket"
+      ],
+      "user_token_whoami": {
+        "server_label": "b3-connector-hosted-byo",
+        "auth_mode": "connector_hosted",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": false,
+        "verify_error": "edge-token-not-backend-aud: Audience doesn't match",
+        "identity_kind": "agent_identity_or_agent_user",
+        "claims": {
+          "aud": "09038876-718e-488e-afe0-d9b02234cf6b",
+          "iss": "https://login.microsoftonline.com/33e01921-4d64-4f8c-a055-5bdaffd5e33d/v2.0",
+          "tid": "33e01921-4d64-4f8c-a055-5bdaffd5e33d",
+          "oid": "bf129fbc-8d75-4e87-b08f-c3e940c71ce0",
+          "sub": "bf129fbc-8d75-4e87-b08f-c3e940c71ce0",
+          "appid": null,
+          "azp": "7cd684f4-8a78-49b0-91ec-6a35d38739ba",
+          "upn": null,
+          "preferred_username": null,
+          "name": null,
+          "roles": null,
+          "scp": null,
+          "idtyp": "app",
+          "ver": "2.0",
+          "xms_idrel": "7 24",
+          "expires_utc": "2026-12-04T07:18:40+00:00"
+        },
+        "observed_headers": {
+          "x-ms-activity-vector": "IN.0B",
+          "x-forwarded-for": "74.241.204.65, 74.241.209.91",
+          "x-ms-containerapp-name": "aca-mcp-hub-sec",
+          "x-ms-containerapp-revision-name": "aca-mcp-hub-sec--0000041",
+          "x-forwarded-path": "/mcp/ca26872208ef4f6e9abddc6984d04d5e",
+          "x-ms-client-principal-name": "7cd684f4-8a78-49b0-91ec-6a35d38739ba",
+          "x-ms-client-principal-id": "bf129fbc-8d75-4e87-b08f-c3e940c71ce0",
+          "x-ms-client-principal-idp": "aad",
+          "x-ms-client-principal": "eyJhdXRoX3R5cCI6IkJlYXJlciIsImNsYWltcyI6W3sidHlwIjoiYXVkIiwidmFsIjoiMDkwMzg4NzYtNzE4ZS00ODhlLWFmZTAtZDliMDIyMzRjZjZiIn0seyJ0eXAiOiJpc3MiLCJ2YWwiOiJodHRwczpcL1wvbG9naW4ubWljcm9zb2Z0b25saW5lLmNvbVwvMzNlMDE5MjEtNGQ2NC00ZjhjLWEwNTUtNWJkYWZmZDVlMzNkXC92Mi4wIn0seyJ0eXAiOiJpYXQiLCJ2YWwiOiIxNzk2MjgyMDIwIn0seyJ0eXAiOiJuYmYiLCJ2YWwiOiIxNzk2MjgyMDIwIn0seyJ0eXAiOiJleHAiLCJ2YWwiOiIxNzk2MzY4NzIwIn0seyJ0eXAiOiJhaW8iLCJ2YWwiOiJBVFFBeVwvOGVBQUFBWWVFNnZiYUNVZFJVcDlGR05wdEdJVUJHemdqNUpaZG5ycUplVW11bnJtcEpBZ1RwZyt5SVZNamxtVWpqakNIXC8ifSx7InR5cCI6ImF6cCIsInZhbCI6IjdjZDY4NGY0LThhNzgtNDliMC05MWVjLTZhMzVkMzg3MzliYSJ9LHsidHlwIjoiYXpwYWNyIiwidmFsIjoiMiJ9LHsidHlwIjoiZ3JvdXBzIiwidmFsIjoiYTQ0YjhhYzAtYzk1YS00NmM3LTk2NDYtYTdiYThlNWVmZjk2In0seyJ0eXAiOiJpZHR5cCIsInZhbCI6ImFwcCJ9LHsidHlwIjoiaHR0cDpcL1wvc2NoZW1hcy5taWNyb3NvZnQuY29tXC9pZGVudGl0eVwvY2xhaW1zXC9vYmplY3RpZGVudGlmaWVyIiwidmFsIjoiYmYxMjlmYmMtOGQ3NS00ZTg3LWIwOGYtYzNlOTQwYzcxY2UwIn0seyJ0eXAiOiJyaCIsInZhbCI6IjEuQURNQUlSbmdNMlJOakUtZ1ZWdmFfOVhqUFhhSUF3bU9jWTVJci1EWnNDSTB6MnNBQUFBekFBLiJ9LHsidHlwIjoiaHR0cDpcL1wvc2NoZW1hcy54bWxzb2FwLm9yZ1wvd3NcLzIwMDVcLzA1XC9pZGVudGl0eVwvY2xhaW1zXC9uYW1laWRlbnRpZmllciIsInZhbCI6ImJmMTI5ZmJjLThkNzUtNGU4Ny1iMDhmLWMzZTk0MGM3MWNlMCJ9LHsidHlwIjoiaHR0cDpcL1wvc2NoZW1hcy5taWNyb3NvZnQuY29tXC9pZGVudGl0eVwvY2xhaW1zXC90ZW5hbnRpZCIsInZhbCI6IjMzZTAxOTIxLTRkNjQtNGY4Yy1hMDU1LTViZGFmZmQ1ZTMzZCJ9LHsidHlwIjoidXRpIiwidmFsIjoiV29ZVGhNbTJHa3lsaWRDUDJ0SU1BUSJ9LHsidHlwIjoidmVyIiwidmFsIjoiMi4wIn0seyJ0eXAiOiJ4bXNfYWN0X2ZjdCIsInZhbCI6IjMgNSJ9LHsidHlwIjoieG1zX2F1ZF9ndWlkIiwidmFsIjoiMDkwMzg4NzYtNzE4ZS00ODhlLWFmZTAtZDliMDIyMzRjZjZiIn0seyJ0eXAiOiJ4bXNfZnRkIiwidmFsIjoiN3J5bllUV1hlYXJ1TXFKQ2Y0SWVjY1huM3R6SlU5U1FYTDRSbHRPSXkzWUJjM2RsWkdWdVl5MWtjMjF6In0seyJ0eXAiOiJ4bXNfaWRyZWwiLCJ2YWwiOiI3IDI0In0seyJ0eXAiOiJ4bXNfcmQiLCJ2YWwiOiIwLkFWa0FwdjhLQlFnQ0VnRXpFaFFJQ1JJUW5KNFVGeU16OVUyajVqNjdITmFOclJJVUNBc1NFTzF0VkZ2ZklxWDc5RkRVZXVWRXdtb2lKQWdERWlESFJGU2Z1RmpHNldyWlFXaV9mdEpTQTBaUmpFX2xTOVVVdDRCWENQUE0ydyJ9LHsidHlwIjoieG1zX3N1Yl9mY3QiLCJ2YWwiOiIzIDUifV0sIm5hbWVfdHlwIjoiaHR0cDpcL1wvc2NoZW1hcy54bWxzb2FwLm9yZ1wvd3NcLzIwMDVcLzA1XC9pZGVudGl0eVwvY2xhaW1zXC9uYW1lIiwicm9sZV90eXAiOiJodHRwOlwvXC9zY2hlbWFzLm1pY3Jvc29mdC5jb21cL3dzXC8yMDA4XC8wNlwvaWRlbnRpdHlcL2NsYWltc1wvcm9sZSJ9",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "content-length",
+          "content-type",
+          "host",
+          "traceparent",
+          "x-arr-ssl",
+          "x-envoy-expected-rq-timeout-ms",
+          "x-envoy-external-address",
+          "x-forwarded-for",
+          "x-forwarded-path",
+          "x-forwarded-proto",
+          "x-k8se-app-kind",
+          "x-k8se-app-name",
+          "x-k8se-app-namespace",
+          "x-k8se-protocol",
+          "x-mcp-provisioning-config",
+          "x-ms-activity-vector",
+          "x-ms-client-principal",
+          "x-ms-client-principal-id",
+          "x-ms-client-principal-idp",
+          "x-ms-client-principal-name",
+          "x-ms-containerapp-name",
+          "x-ms-containerapp-revision-name",
+          "x-original-host",
+          "x-request-id"
+        ]
+      }
+    },
+    "b4_connector_msnweather": {
+      "url": "https://app-28.swedencentral.logic.azure.com/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-msnweather-mcp-5syx/mcp",
+      "tools": [
+        "msnweather_CurrentWeather",
+        "msnweather_TodaysForecast"
+      ],
+      "prague_weather_ok": true
+    },
+    "b4_public_ms_learn": {
+      "url": "https://learn.microsoft.com/api/mcp",
+      "anonymous_ok": true,
+      "tools": [
+        "microsoft_docs_search",
+        "microsoft_code_sample_search",
+        "microsoft_docs_fetch"
+      ]
+    }
+  },
+  "scenarios": {
+    "S1_direct_egress_proxy": {
+      "sandbox_id": "3f8f0879-5cdc-41be-bcda-7ec1b24eab0b",
+      "local_proxy_in_hermes": false,
+      "b1_private_vnet_whoami": {
+        "server_label": "b1-private-vnet",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "managed_identity_or_app",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+          "sub": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+          "appid": null,
+          "azp": "8697b76d-e218-4bff-92a8-3ee63a468dce",
+          "upn": null,
+          "preferred_username": null,
+          "name": null,
+          "roles": null,
+          "scp": null,
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-04T07:50:47+00:00"
+        },
+        "observed_headers": {
+          "x-forwarded-for": "10.55.1.128",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "accept-encoding",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-adc-proxy",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-original-host"
+        ]
+      },
+      "b2_public_whoami": {
+        "server_label": "b2-public-express",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "managed_identity_or_app",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+          "sub": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+          "appid": null,
+          "azp": "8697b76d-e218-4bff-92a8-3ee63a468dce",
+          "upn": null,
+          "preferred_username": null,
+          "name": null,
+          "roles": null,
+          "scp": null,
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-04T07:50:47+00:00"
+        },
+        "observed_headers": {
+          "x-forwarded-for": "20.240.131.50",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "accept-encoding",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-adc-proxy",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-original-host"
+        ]
+      },
+      "b3_hosted_byo_status": 403,
+      "b3_hosted_byo_tools": [],
+      "b3_hosted_byo_whoami": {},
+      "b4_learn_tools": [
+        "microsoft_docs_search",
+        "microsoft_code_sample_search",
+        "microsoft_docs_fetch"
+      ],
+      "default_deny_example_com_status": 403,
+      "egress_decisions_observed": {
+        "http": {
+          "allowed": [
+            {
+              "timestamp": "2026-12-03T08:05:21.2463384+00:00",
+              "host": "app-28.swedencentral.logic.azure.com",
+              "method": "POST",
+              "path": "/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-b3-hosted-byo-5syx/mcp",
+              "scheme": "https",
+              "matchedRule": "b3-connector-hosted-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T08:05:21.1529765+00:00",
+              "host": "ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b2-public-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T08:05:21.0819955+00:00",
+              "host": "ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b1-private-vnet-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:57.012558+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-search/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:56.8292744+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:55.2192763+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-hybrid-toolbox/mcp",
+              "scheme": "https",
+              "matchedRule": "s5-aigw-hybrid-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:55.0743933+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-hybrid-toolbox/mcp",
+              "scheme": "https",
+              "matchedRule": "s5-aigw-hybrid-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:55.0055733+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-operator/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-operator-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:54.4793907+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-operator/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-operator-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:54.4589786+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:53.9942063+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:53.7754942+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:53.291817+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:52.4922247+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-broken/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:52.3947074+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-search/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:52.3074917+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-search/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:52.1999279+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:52.0960794+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:51.9200573+00:00",
+              "host": "learn.microsoft.com",
+              "method": "POST",
+              "path": "/api/mcp",
+              "scheme": "https",
+              "matchedRule": "allow-ms-learn-anonymous"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:50.9811934+00:00",
+              "host": "app-28.swedencentral.logic.azure.com",
+              "method": "POST",
+              "path": "/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-b3-hosted-byo-5syx/mcp",
+              "scheme": "https",
+              "matchedRule": "b3-connector-hosted-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:50.4833984+00:00",
+              "host": "app-28.swedencentral.logic.azure.com",
+              "method": "POST",
+              "path": "/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-b3-hosted-byo-5syx/mcp",
+              "scheme": "https",
+              "matchedRule": "b3-connector-hosted-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:50.4087084+00:00",
+              "host": "ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b2-public-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:50.3635738+00:00",
+              "host": "ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b1-private-vnet-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:01.2234015+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-search/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:01.0047856+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:59.3802709+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-hybrid-toolbox/mcp",
+              "scheme": "https",
+              "matchedRule": "s5-aigw-hybrid-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:57.3881325+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-hybrid-toolbox/mcp",
+              "scheme": "https",
+              "matchedRule": "s5-aigw-hybrid-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:57.3060515+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-operator/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-operator-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:55.888688+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-operator/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-operator-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:55.8600482+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:54.82032+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:37.2538272+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:07.0570645+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:05.9199585+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-broken/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:05.8455804+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-search/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:05.0848462+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-search/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:04.984294+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:03.5226768+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:03.3145338+00:00",
+              "host": "learn.microsoft.com",
+              "method": "POST",
+              "path": "/api/mcp",
+              "scheme": "https",
+              "matchedRule": "allow-ms-learn-anonymous"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:03.2117752+00:00",
+              "host": "app-28.swedencentral.logic.azure.com",
+              "method": "POST",
+              "path": "/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-b3-hosted-byo-5syx/mcp",
+              "scheme": "https",
+              "matchedRule": "b3-connector-hosted-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:02.1098865+00:00",
+              "host": "app-28.swedencentral.logic.azure.com",
+              "method": "POST",
+              "path": "/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-b3-hosted-byo-5syx/mcp",
+              "scheme": "https",
+              "matchedRule": "b3-connector-hosted-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:01.6132038+00:00",
+              "host": "ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b2-public-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:01.1846055+00:00",
+              "host": "ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b1-private-vnet-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:51:10.1529156+00:00",
+              "host": "mcplab-ai-5syx.services.ai.azure.com",
+              "method": "POST",
+              "path": "/api/projects/mcplab-project/toolboxes/mcplab-search/mcp",
+              "scheme": "https",
+              "matchedRule": "s3-foundry-toolbox-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:51:08.4882596+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-operator/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-operator-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:50:48.8625397+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-readonly/mcp",
+              "scheme": "https",
+              "matchedRule": "s4-aigw-readonly-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:50:48.0618963+00:00",
+              "host": "learn.microsoft.com",
+              "method": "POST",
+              "path": "/api/mcp",
+              "scheme": "https",
+              "matchedRule": "allow-ms-learn-anonymous"
+            },
+            {
+              "timestamp": "2026-12-03T07:50:47.6885998+00:00",
+              "host": "ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b2-public-mcp-uami"
+            },
+            {
+              "timestamp": "2026-12-03T07:50:47.429021+00:00",
+              "host": "ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io",
+              "method": "POST",
+              "path": "/mcp",
+              "scheme": "https",
+              "matchedRule": "b1-private-vnet-mcp-uami"
+            }
+          ],
+          "denied": [
+            {
+              "timestamp": "2026-12-03T07:58:55.0605107+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-failopen/mcp",
+              "scheme": "https"
+            },
+            {
+              "timestamp": "2026-12-03T07:58:52.0770766+00:00",
+              "host": "example.com",
+              "method": "POST",
+              "path": "/",
+              "scheme": "https"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:57.3610819+00:00",
+              "host": "mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+              "method": "POST",
+              "path": "/default/toolservers/mcplab-failopen/mcp",
+              "scheme": "https"
+            },
+            {
+              "timestamp": "2026-12-03T07:57:03.4780989+00:00",
+              "host": "example.com",
+              "method": "POST",
+              "path": "/",
+              "scheme": "https"
+            },
+            {
+              "timestamp": "2026-12-03T07:51:11.9988087+00:00",
+              "host": "example.com",
+              "method": "POST",
+              "path": "/",
+              "scheme": "https"
+            }
+          ]
+        },
+        "statefulTcp": {
+          "connections": []
+        },
+        "lastUpdated": "2026-12-03T08:05:34.0696229+00:00"
+      }
+    },
+    "S1_hook_egress_webhook": {
+      "sandbox_id": "0df866b3-0ab5-4d25-88c3-8cd3706c11b4",
+      "webhook_url": "https://ca-mcplab-hook-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/egressWebHook",
+      "b2_whoami_via_hook": {
+        "server_label": "b2-public-express",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "managed_identity_or_app",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "1432512e-b3b5-46b5-9331-0b62a4f6982c",
+          "sub": "1432512e-b3b5-46b5-9331-0b62a4f6982c",
+          "appid": null,
+          "azp": "e43aef79-11a1-4d5f-84bd-2808c1dc60b1",
+          "upn": null,
+          "preferred_username": null,
+          "name": null,
+          "roles": null,
+          "scp": null,
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-04T07:59:00+00:00"
+        },
+        "observed_headers": {
+          "x-agent-profile": "payments",
+          "x-egress-hook-identity": "adc.egress.hook/v1:webhook_broker_uami",
+          "x-hook-sandbox-id": "0df866b3-0ab5-4d25-88c3-8cd3706c11b4",
+          "x-hook-proxy-caller-oid": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+          "x-forwarded-for": "4.223.85.201",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "accept-encoding",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-adc-proxy",
+          "x-agent-profile",
+          "x-egress-hook-identity",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-hook-proxy-caller-oid",
+          "x-hook-sandbox-id",
+          "x-original-host",
+          "x-request-id"
+        ]
+      },
+      "proves_distinct_external_identity": true,
+      "aca_cli_preview4_limitation": "aca CLI 1.0.0-preview.4 targets 2026-02-01-preview and rejects hookRef; direct 2026-09-01-preview data-plane REST succeeds."
+    },
+    "S2_sandbox_attached_connectors": {
+      "sandbox_id": "8f128155-b776-4130-8f8b-1a4681b8eff9",
+      "attached_connections": [
+        {
+          "resourceId": "/subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-foundry-showcase-si4ons/providers/Microsoft.Web/connectorGateways/fshow-aigw-si4ons/mcpServerConfigs/mcplab-msnweather-mcp-5syx"
+        }
+      ],
+      "sandbox_inspection": {
+        "env": {
+          "ADC_PROXY_DNS_SUFFIX": "proxy.swedencentral.azuredevcompute.io",
+          "ADC_SANDBOX_ID": "8f128155-b776-4130-8f8b-1a4681b8eff9"
+        },
+        "config_files": [
+          "/root/.copilot/mcp-config.json",
+          "/root/.copilot/skills",
+          "/var/run/credentials",
+          "/var/run/dbus",
+          "/var/run/log",
+          "/var/run/mount",
+          "/var/run/systemd"
+        ],
+        "copilot_mcp": {
+          "path": "/root/.copilot/mcp-config.json",
+          "content": "{\n  \"mcpServers\": {\n    \"adc\": {\n      \"type\": \"http\",\n      \"url\": \"http://100.64.100.1/mcp\"\n    },\n    \"mcplab-msnweather-mcp-5syx\": {\n      \"type\": \"http\",\n      \"url\": \"https://app-28.swedencentral.logic.azure.com/api/connectorGateways/c090c7a0d2fc4ceca9d52cdd295e24fa/mcpServerConfigs/mcplab-msnweather-mcp-5syx/mcp\"\n    }\n  }\n}"
+        }
+      },
+      "documented_constraints": [
+        "Max 10 connections per sandbox (--connection-id), immutable after create time.",
+        "MCP server config connections require copilot/claude public disk images, private disk images, or snapshots (rejected on stock python-3.12/ubuntu).",
+        "Underlying Connector Namespace MCP access policies only accept Entra User/Group (auto-configured by `aca sandboxgroup connector add` on connection level)."
+      ]
+    },
+    "S3_foundry_toolbox": {
+      "standard_url": "https://mcplab-ai-5syx.services.ai.azure.com/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp?api-version=v1",
+      "standard_tools": [
+        "b2_public___create_ticket",
+        "b2_public___get_ticket",
+        "b2_public___list_tickets",
+        "b2_public___whoami",
+        "ms_learn___microsoft_code_sample_search",
+        "ms_learn___microsoft_docs_fetch",
+        "ms_learn___microsoft_docs_search"
+      ],
+      "standard_whoami_tool": "b2_public___whoami",
+      "standard_whoami": {
+        "server_label": "b2-public-express",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "managed_identity_or_app",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "692a0619-0b2e-4b4b-b5f8-2014aef20ce1",
+          "sub": "692a0619-0b2e-4b4b-b5f8-2014aef20ce1",
+          "appid": null,
+          "azp": "8e70ec77-0cae-458f-82b5-440ddb93a6be",
+          "upn": null,
+          "preferred_username": null,
+          "name": null,
+          "roles": null,
+          "scp": null,
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-04T07:51:11+00:00"
+        },
+        "observed_headers": {
+          "x-forwarded-for": "true, 4.166.35.115",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "content-type",
+          "host",
+          "mcp-method",
+          "mcp-name",
+          "mcp-protocol-version",
+          "traceparent",
+          "transfer-encoding",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-original-host"
+        ]
+      },
+      "search_url": "https://mcplab-ai-5syx.services.ai.azure.com/api/projects/mcplab-project/toolboxes/mcplab-search/mcp?api-version=v1",
+      "search_initial_tools_list": [
+        "tool_search",
+        "call_tool"
+      ],
+      "search_query_result": {
+        "tools": [
+          {
+            "name": "b2_public___whoami",
+            "title": "Whoami",
+            "description": "Return verified incoming JWT claims and proxy/hook headers observed by this MCP backend.",
+            "inputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {}
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object"
+            },
+            "annotations": {
+              "readOnlyHint": true,
+              "openWorldHint": false
+            },
+            "_meta": {
+              "fastmcp": {
+                "tags": []
+              },
+              "tool_configuration": {
+                "type": "mcp",
+                "server_label": "b2_public",
+                "server_url": "https://ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/mcp",
+                "require_approval": "never",
+                "project_connection_id": "mcplab-b2-mi",
+                "original_type": "mcp"
+              }
+            }
+          },
+          {
+            "name": "b2_public___create_ticket",
+            "title": "Create Ticket",
+            "description": "Create a new operational ticket tagged with the verified caller identity.",
+            "inputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "severity": {
+                  "default": "medium",
+                  "type": "string"
+                },
+                "service": {
+                  "default": "payments",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title"
+              ]
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object"
+            },
+            "annotations": {
+              "readOnlyHint": false,
+              "destructiveHint": false,
+              "openWorldHint": false
+            },
+            "_meta": {
+              "fastmcp": {
+                "tags": []
+              },
+              "tool_configuration": {
+                "type": "mcp",
+                "server_label": "b2_public",
+                "server_url": "https://ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/mcp",
+                "require_approval": "never",
+                "project_connection_id": "mcplab-b2-mi",
+                "original_type": "mcp"
+              }
+            }
+          }
+        ]
+      },
+      "search_call_tool_whoami": {
+        "server_label": "b2-public-express",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "managed_identity_or_app",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "692a0619-0b2e-4b4b-b5f8-2014aef20ce1",
+          "sub": "692a0619-0b2e-4b4b-b5f8-2014aef20ce1",
+          "appid": null,
+          "azp": "8e70ec77-0cae-458f-82b5-440ddb93a6be",
+          "upn": null,
+          "preferred_username": null,
+          "name": null,
+          "roles": null,
+          "scp": null,
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-04T07:51:11+00:00"
+        },
+        "observed_headers": {
+          "x-forwarded-for": "true, 51.12.47.38",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "content-type",
+          "host",
+          "mcp-method",
+          "mcp-name",
+          "mcp-protocol-version",
+          "traceparent",
+          "transfer-encoding",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-original-host"
+        ]
+      },
+      "broken_upstream_status": 200,
+      "broken_upstream_tools": [],
+      "broken_upstream_body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+          "code": -32007,
+          "message": "tools/list failed for 1 tool source(s), succeeded for 2 tool source(s) {\"errors\":[{\"name\":\"broken_upstream\",\"type\":\"mcp\",\"error\":{\"code\":\"INVALID_ARGUMENT\",\"message\":\"Error encountered while enumerating tools from remote server: https://unreachable-backend.invalid:443/mcp. Details: Name or service not known The host name could not be resolved from the selected network path. Verify the server URL and DNS record from the intended Foundry network path. If the endpoint is private, internal, or uses a custom domain, verify the capability host, VNet, DataProxy, private DNS zone, gateway, proxy, and firewall configuration so this service uses the correct private network path.\"}}]}"
+        }
+      },
+      "obo_user_entra_status": 200,
+      "obo_user_entra_tools": [],
+      "obo_user_entra_whoami": null
+    },
+    "S4_standalone_ai_gateway": {
+      "gateway_url": "https://mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com",
+      "readonly_tools": [
+        "b1_whoami",
+        "b1_list_tickets",
+        "b1_get_ticket",
+        "b2_whoami",
+        "b2_list_tickets",
+        "b2_get_ticket",
+        "learn_microsoft_docs_search"
+      ],
+      "readonly_b1_vnet_whoami": {
+        "server_label": "b1-private-vnet",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "managed_identity_or_app",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "23f26f03-bf28-45fe-9b07-db8836a4b19e",
+          "sub": "23f26f03-bf28-45fe-9b07-db8836a4b19e",
+          "appid": null,
+          "azp": "5d8b338b-ee6e-4656-99f4-759a5bbeb516",
+          "upn": null,
+          "preferred_username": null,
+          "name": null,
+          "roles": null,
+          "scp": null,
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-04T07:57:53+00:00"
+        },
+        "observed_headers": {
+          "x-forwarded-for": "10.55.2.88",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "content-length",
+          "content-type",
+          "host",
+          "mcp-protocol-version",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-original-host"
+        ]
+      },
+      "readonly_b3_hosted_whoami": {},
+      "readonly_blocked_write_response": {
+        "status_code": 400,
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"Unknown tool.\"}}"
+      },
+      "operator_tools": [
+        "b1_whoami",
+        "b1_list_tickets",
+        "b1_get_ticket",
+        "b1_create_ticket",
+        "b2_whoami",
+        "b2_list_tickets",
+        "b2_get_ticket",
+        "b2_create_ticket",
+        "learn_microsoft_docs_search"
+      ],
+      "operator_b1_vnet_create_ticket": {
+        "id": "INC-1006",
+        "title": "Verified via AI Gateway Operator on Private VNet",
+        "severity": "low",
+        "service": "payments",
+        "status": "open",
+        "created_by": "23f26f03-bf28-45fe-9b07-db8836a4b19e",
+        "created_at_utc": "2026-12-03T08:05:29.843577+00:00",
+        "backend": "b1-private-vnet"
+      },
+      "rbac_isolation_proof": {
+        "readonly_calling_operator_status": 403,
+        "operator_calling_readonly_status": 403
+      },
+      "failopen_resilience_tools": [
+        "b2_whoami",
+        "b2_list_tickets",
+        "b2_get_ticket",
+        "b2_create_ticket"
+      ],
+      "obo_tools": [
+        "b1obo_create_ticket",
+        "b1obo_get_ticket",
+        "b1obo_list_tickets",
+        "b1obo_whoami",
+        "b2obo_create_ticket",
+        "b2obo_get_ticket",
+        "b2obo_list_tickets",
+        "b2obo_whoami"
+      ],
+      "obo_b1_vnet_whoami": {
+        "server_label": "b1-private-vnet",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "delegated_user",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "a12de0c7-f871-4bbe-b037-780688a5666d",
+          "sub": "EKyW3rWxKB95pBlWFnq9Xtj6Xazg8ZtBar8PxoqIVA4",
+          "appid": null,
+          "azp": "ccb95b6c-1036-494d-b9d9-9d6e5965c54c",
+          "upn": null,
+          "preferred_username": "admin@tomasonline.net",
+          "name": "Admin tomasonlinenet",
+          "roles": null,
+          "scp": "user_impersonation",
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-03T09:14:15+00:00"
+        },
+        "observed_headers": {
+          "x-forwarded-for": "10.55.2.88",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "content-length",
+          "content-type",
+          "host",
+          "mcp-protocol-version",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-original-host"
+        ]
+      },
+      "obo_b2_public_whoami": {
+        "server_label": "b2-public-express",
+        "auth_mode": "entra",
+        "authenticated": true,
+        "token_present": true,
+        "token_verified": true,
+        "verify_error": null,
+        "identity_kind": "delegated_user",
+        "claims": {
+          "aud": "c1e57c9e-d457-4647-a806-9dc3983bc9f9",
+          "iss": "https://login.microsoftonline.com/6ce4f237-667f-43f5-aafd-cbef954adf97/v2.0",
+          "tid": "6ce4f237-667f-43f5-aafd-cbef954adf97",
+          "oid": "a12de0c7-f871-4bbe-b037-780688a5666d",
+          "sub": "EKyW3rWxKB95pBlWFnq9Xtj6Xazg8ZtBar8PxoqIVA4",
+          "appid": null,
+          "azp": "ccb95b6c-1036-494d-b9d9-9d6e5965c54c",
+          "upn": null,
+          "preferred_username": "admin@tomasonline.net",
+          "name": "Admin tomasonlinenet",
+          "roles": null,
+          "scp": "user_impersonation",
+          "idtyp": null,
+          "ver": "2.0",
+          "xms_idrel": null,
+          "expires_utc": "2026-12-03T09:19:44+00:00"
+        },
+        "observed_headers": {
+          "x-forwarded-for": "20.91.224.115",
+          "x-forwarded-proto": "https"
+        },
+        "header_names": [
+          "accept",
+          "content-length",
+          "content-type",
+          "host",
+          "mcp-protocol-version",
+          "x-forwarded-for",
+          "x-forwarded-proto",
+          "x-original-host"
+        ]
+      }
+    },
+    "S5_hybrid_aigw_foundry_toolbox": {
+      "hybrid_url": "https://mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com/default/toolservers/mcplab-hybrid-toolbox/mcp",
+      "initial_tools_list": [
+        "tool_search",
+        "call_tool"
+      ],
+      "tool_search_via_aigw": {
+        "tools": [
+          {
+            "name": "b2_public___get_ticket",
+            "title": "Get Ticket",
+            "description": "Fetch one operational ticket by its ID (for example, INC-1001).",
+            "inputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "ticket_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ticket_id"
+              ]
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object"
+            },
+            "annotations": {
+              "readOnlyHint": true,
+              "openWorldHint": false
+            },
+            "_meta": {
+              "fastmcp": {
+                "tags": []
+              },
+              "tool_configuration": {
+                "type": "mcp",
+                "server_label": "b2_public",
+                "server_url": "https://ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/mcp",
+                "require_approval": "never",
+                "project_connection_id": "mcplab-b2-mi",
+                "original_type": "mcp"
+              }
+            }
+          },
+          {
+            "name": "b2_public___list_tickets",
+            "title": "List Tickets",
+            "description": "List operational tickets, optionally filtered by status ('open' or 'resolved').",
+            "inputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              }
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "result": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "result"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": true,
+              "openWorldHint": false
+            },
+            "_meta": {
+              "fastmcp": {
+                "tags": []
+              },
+              "tool_configuration": {
+                "type": "mcp",
+                "server_label": "b2_public",
+                "server_url": "https://ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/mcp",
+                "require_approval": "never",
+                "project_connection_id": "mcplab-b2-mi",
+                "original_type": "mcp"
+              }
+            }
+          },
+          {
+            "name": "b2_public___create_ticket",
+            "title": "Create Ticket",
+            "description": "Create a new operational ticket tagged with the verified caller identity.",
+            "inputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "severity": {
+                  "default": "medium",
+                  "type": "string"
+                },
+                "service": {
+                  "default": "payments",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title"
+              ]
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object"
+            },
+            "annotations": {
+              "readOnlyHint": false,
+              "destructiveHint": false,
+              "openWorldHint": false
+            },
+            "_meta": {
+              "fastmcp": {
+                "tags": []
+              },
+              "tool_configuration": {
+                "type": "mcp",
+                "server_label": "b2_public",
+                "server_url": "https://ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/mcp",
+                "require_approval": "never",
+                "project_connection_id": "mcplab-b2-mi",
+                "original_type": "mcp"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "auth_matrix": {
+    "1_anonymous_public": {
+      "target": "MS Learn MCP (https://learn.microsoft.com/api/mcp)",
+      "verified": true,
+      "zero_local_proxy": true
+    },
+    "2_sandbox_uami_egress_proxy": {
+      "target": "B1 (VNet), B2 (Public), B3 (Hosted BYO), S3 (Foundry Toolbox), S4 (AI Gateway)",
+      "b1_verified_oid": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+      "b2_verified_oid": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+      "matches_sandbox_readonly_uami": true,
+      "zero_local_proxy": true
+    },
+    "3_connection_managed_connector_ns": {
+      "target": "B4 MSN Weather Configurable Connector in Connector Namespace",
+      "verified": true,
+      "credentials_outside_sandbox": true
+    },
+    "4_delegated_user_obo": {
+      "target": "AI Gateway mcplab-obo -> B1 (VNet) & B2 (Public)",
+      "b1_obo_username": "admin@tomasonline.net",
+      "b2_obo_username": "admin@tomasonline.net",
+      "b1_obo_azp": "ccb95b6c-1036-494d-b9d9-9d6e5965c54c",
+      "b1_obo_scp": "user_impersonation",
+      "verified": true
+    },
+    "5_egress_webhook_hookref": {
+      "target": "B2 via adc.egress.hook/v1 webhook (ca-mcplab-hook)",
+      "observed_oid": "1432512e-b3b5-46b5-9331-0b62a4f6982c",
+      "observed_hook_headers": {
+        "x-agent-profile": "payments",
+        "x-egress-hook-identity": "adc.egress.hook/v1:webhook_broker_uami",
+        "x-hook-sandbox-id": "0df866b3-0ab5-4d25-88c3-8cd3706c11b4",
+        "x-hook-proxy-caller-oid": "b0db9dd9-ab58-4e8c-ae99-90249cadc139",
+        "x-forwarded-for": "4.223.85.201",
+        "x-forwarded-proto": "https"
+      },
+      "verified": true,
+      "zero_local_proxy": true
+    }
+  }
+}

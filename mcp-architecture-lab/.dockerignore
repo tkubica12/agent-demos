@@ -1,0 +1,10 @@
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+terraform
+docs
+report
+results
+tests
+.git

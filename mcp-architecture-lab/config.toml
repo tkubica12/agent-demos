@@ -1,0 +1,14 @@
+[azure]
+subscription_id = "673af34d-6b28-41dc-bc7b-f507418045e6"
+subscription_name = "tokubica"
+tenant_id = "6ce4f237-667f-43f5-aafd-cbef954adf97"
+location = "swedencentral"
+resource_group_name = "rg-mcp-arch-lab"
+prefix = "mcplab"
+
+[mcp]
+public_1p_name = "ms-learn"
+public_1p_url = "https://learn.microsoft.com/api/mcp"
+aigateway_audience = "https://azure-api.net/aigateway"
+foundry_audience = "https://ai.azure.com"
+connector_audience = "https://apihub.azure.com"

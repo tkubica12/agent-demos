@@ -1,0 +1,33 @@
+[project]
+name = "mcp-architecture-lab"
+version = "0.1.0"
+description = "Practical functional comparison of Azure MCP architectures for Hermes / Autopilots on ACA Sandboxes."
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "azure-identity>=1.25.0",
+    "fastapi>=0.115.13",
+    "fastmcp>=2.12.0",
+    "httpx>=0.28.1",
+    "mcp>=1.23.0",
+    "PyJWT[crypto]>=2.10.0",
+    "pyyaml>=6.0.2",
+    "uvicorn[standard]>=0.34.3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+]
+
+[[tool.uv.index]]
+name = "protected-pypi"
+url = "https://packagefeedproxy.microsoft.io/pypi/simple/"
+default = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

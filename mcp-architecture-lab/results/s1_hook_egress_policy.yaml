@@ -1,0 +1,130 @@
+defaultAction: Deny
+trafficInspection: Full
+rules:
+- name: allow-ms-learn-anonymous
+  match:
+    host: learn.microsoft.com
+    path: /api/mcp*
+  action:
+    type: Allow
+- name: b1-private-vnet-mcp-uami
+  match:
+    host: ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io
+  action:
+    type: Transform
+    headers:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-readonly-5syx
+          resource: api://c1e57c9e-d457-4647-a806-9dc3983bc9f9
+          format: Bearer {value}
+- name: b2-public-mcp-agent-identity-hook
+  match:
+    host: ca-mcplab-b2-pub-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io
+  hookRef:
+    endpoint: https://ca-mcplab-hook-5syx.icysmoke-e68a9b20.swedencentral.azurecontainerapps.io/egressWebHook
+    failBehavior: Deny
+    timeoutMs: 10000
+    requestHeaders:
+    - x-agent-profile
+    - x-request-id
+    authHeaders:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-readonly-5syx
+          resource: api://c1e57c9e-d457-4647-a806-9dc3983bc9f9
+          format: Bearer {value}
+- name: b3-connector-hosted-mcp-uami
+  match:
+    host: app-28.swedencentral.logic.azure.com
+  action:
+    type: Transform
+    headers:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-readonly-5syx
+          resource: https://apihub.azure.com
+          format: Bearer {value}
+- name: s3-foundry-toolbox-uami
+  match:
+    host: mcplab-ai-5syx.services.ai.azure.com
+  action:
+    type: Transform
+    headers:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-readonly-5syx
+          resource: https://ai.azure.com
+          format: Bearer {value}
+- name: s4-aigw-readonly-uami
+  match:
+    host: mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com
+    path: /default/toolservers/mcplab-readonly/*
+  action:
+    type: Transform
+    headers:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-readonly-5syx
+          resource: https://azure-api.net/aigateway
+          format: Bearer {value}
+- name: s4-aigw-operator-uami
+  match:
+    host: mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com
+    path: /default/toolservers/mcplab-operator/*
+  action:
+    type: Transform
+    headers:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-operator-5syx
+          resource: https://azure-api.net/aigateway
+          format: Bearer {value}
+- name: s4-aigw-failopen-uami
+  match:
+    host: mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com
+    path: /default/toolservers/mcplab-failopen/*
+  action:
+    type: Transform
+    headers:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-readonly-5syx
+          resource: https://azure-api.net/aigateway
+          format: Bearer {value}
+- name: s5-aigw-hybrid-toolbox-uami
+  match:
+    host: mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com
+    path: /default/toolservers/mcplab-hybrid-toolbox/*
+  action:
+    type: Transform
+    headers:
+    - operation: Set
+      name: Authorization
+      valueRef:
+        managedIdentityRef:
+          type: UserAssigned
+          identityResourceId: /subscriptions/673af34d-6b28-41dc-bc7b-f507418045e6/resourceGroups/rg-mcp-arch-lab/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mcplab-readonly-5syx
+          resource: https://azure-api.net/aigateway
+          format: Bearer {value}

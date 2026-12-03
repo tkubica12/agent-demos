@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" role="img" aria-label="MCP Architecture Lab topology comparing S1-S5 across shared backends B1-B4">
+  <defs>
+    <style>
+      .bg { fill: #fafafa; }
+      .box { fill: #ffffff; stroke: #b8b8b8; stroke-width: 1.5; rx: 8; }
+      .box-accent { fill: #eef7fc; stroke: #006da0; stroke-width: 2; rx: 8; }
+      .box-vnet { fill: #f4f7f9; stroke: #006da0; stroke-width: 1.5; stroke-dasharray: 6 4; rx: 10; }
+      .title { font: 700 15px -apple-system, Segoe UI, sans-serif; fill: #161616; }
+      .sub { font: 600 12px -apple-system, Segoe UI, sans-serif; fill: #006da0; }
+      .txt { font: 400 11.5px -apple-system, Segoe UI, sans-serif; fill: #333333; }
+      .mono { font: 500 10.5px Consolas, monospace; fill: #444444; }
+      .arrow { stroke: #565656; stroke-width: 1.6; fill: none; marker-end: url(#ah); }
+      .arrow-accent { stroke: #006da0; stroke-width: 2; fill: none; marker-end: url(#ah-b); }
+      .badge { fill: #006da0; rx: 4; }
+      .badge-txt { font: 700 10px -apple-system, Segoe UI, sans-serif; fill: #ffffff; }
+    </style>
+    <marker id="ah" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#565656"/>
+    </marker>
+    <marker id="ah-b" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#006da0"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="1120" height="620" rx="12"/>
+  <text x="28" y="34" class="title" font-size="18">MCP Architecture Lab — Deployed Topologies (swedencentral, subscription tokubica)</text>
+  <text x="28" y="54" class="txt">Zero local loopback auth proxy inside Hermes: ACA Sandbox Egress Proxy injects UAMI tokens or calls external adc.egress.hook/v1 webhook.</text>
+
+  <!-- Left column: ACA Sandbox / Hermes -->
+  <rect x="28" y="80" width="250" height="490" class="box-accent"/>
+  <rect x="42" y="94" width="110" height="20" class="badge"/>
+  <text x="50" y="108" class="badge-txt">CLIENT / RUNTIME</text>
+  <text x="42" y="135" class="title">Hermes on ACA Sandbox</text>
+  <text x="42" y="153" class="mono">mcplab-sbg-5syx (VNet snet-sandbox)</text>
+
+  <rect x="44" y="172" width="218" height="108" class="box"/>
+  <text x="54" y="192" class="sub">S1: Egress Proxy (Full / Deny)</text>
+  <text x="54" y="210" class="txt">• managedIdentityRef (UAMI)</text>
+  <text x="54" y="226" class="txt">• Zero local loopback proxy</text>
+  <text x="54" y="242" class="txt">• Hermes native tool_search</text>
+  <text x="54" y="258" class="mono">id-mcplab-readonly / operator</text>
+
+  <rect x="44" y="294" width="218" height="96" class="box"/>
+  <text x="54" y="314" class="sub">S1-Hook: Egress Webhook</text>
+  <text x="54" y="332" class="txt">• hookRef -&gt; adc.egress.hook/v1</text>
+  <text x="54" y="348" class="txt">• Externalized token minting</text>
+  <text x="54" y="364" class="txt">• Optional Agent Identity FIC</text>
+  <text x="54" y="380" class="mono">ca-mcplab-hook-5syx</text>
+
+  <rect x="44" y="404" width="218" height="92" class="box"/>
+  <text x="54" y="424" class="sub">S2: Attached Connectors</text>
+  <text x="54" y="442" class="txt">• --connection-id (max 10)</text>
+  <text x="54" y="458" class="txt">• Auto /root/.copilot/mcp-config</text>
+  <text x="54" y="474" class="txt">• Create-time immutable</text>
+  <text x="54" y="488" class="mono">copilot disk image</text>
+
+  <rect x="44" y="510" width="218" height="46" class="box"/>
+  <text x="54" y="530" class="sub">Delegated User Client (OBO)</text>
+  <text x="54" y="546" class="mono">admin@tomasonline.net (Data.All)</text>
+
+  <!-- Middle column: Mediation / Gateways -->
+  <rect x="348" y="80" width="330" height="195" class="box-accent"/>
+  <rect x="362" y="94" width="132" height="20" class="badge"/>
+  <text x="370" y="108" class="badge-txt">S4 &amp; S5 MEDIATION</text>
+  <text x="362" y="135" class="title">Standalone Azure AI Gateway</text>
+  <text x="362" y="153" class="mono">Microsoft.ApiManagement/aigateways@2026-11-01</text>
+  <text x="362" y="173" class="txt">• Backend VNet subnet: snet-aigw (reaches private B1)</text>
+  <text x="362" y="191" class="txt">• Role profiles: mcplab-readonly vs mcplab-operator</text>
+  <text x="362" y="209" class="txt">• Scoped RBAC (403 cross-denial) + allowList/blockList</text>
+  <text x="362" y="227" class="txt">• Passwordless Entra OBO (mcplab-obo) + failOpen</text>
+  <text x="362" y="245" class="txt">• S5 Hybrid: mcplab-hybrid-toolbox -&gt; Foundry Toolbox</text>
+  <text x="362" y="263" class="mono">A365 Agents &gt; Tools governance compatible</text>
+
+  <rect x="348" y="295" width="330" height="150" class="box"/>
+  <rect x="362" y="309" width="108" height="20" class="badge"/>
+  <text x="370" y="323" class="badge-txt">S3 AGGREGATION</text>
+  <text x="362" y="348" class="title">Microsoft Foundry Toolbox</text>
+  <text x="362" y="366" class="mono">mcplab-ai-5syx / projects / mcplab-project</text>
+  <text x="362" y="386" class="txt">• mcplab-standard: unified tools/list (Project MI)</text>
+  <text x="362" y="404" class="txt">• mcplab-search: BM25 tool_search + call_tool</text>
+  <text x="362" y="422" class="txt">• mcplab-broken: proved -32007 fail-closed behavior</text>
+  <text x="362" y="438" class="mono">No VNet without BYO VNet capability host (no Work IQ)</text>
+
+  <rect x="348" y="465" width="330" height="105" class="box"/>
+  <rect x="362" y="479" width="136" height="20" class="badge"/>
+  <text x="370" y="493" class="badge-txt">MANAGED HOSTING</text>
+  <text x="362" y="518" class="title">Connector Namespace (connectors.azure.com)</text>
+  <text x="362" y="536" class="txt">• Quota: max 5/subscription (reused fshow-aigw-si4ons)</text>
+  <text x="362" y="554" class="txt">• Entra User/Group Access Policies; MI rejected 403</text>
+
+  <!-- Right column: Backends B1-B4 -->
+  <rect x="748" y="80" width="344" height="135" class="box-vnet"/>
+  <text x="764" y="102" class="sub">PRIVATE VNET (10.55.0.0/16) — NO PUBLIC ACCESS</text>
+  <rect x="764" y="114" width="312" height="86" class="box"/>
+  <text x="776" y="135" class="title">B1 — Private VNet FastMCP</text>
+  <text x="776" y="153" class="mono">ACA Express (publicNetworkAccess: Disabled)</text>
+  <text x="776" y="170" class="txt">Private Endpoint + Private DNS + Entra JWT check</text>
+  <text x="776" y="186" class="mono">whoami(), list_tickets, get_ticket, create_ticket</text>
+
+  <rect x="748" y="230" width="344" height="96" class="box"/>
+  <text x="764" y="252" class="title">B2 — Public Custom FastMCP</text>
+  <text x="764" y="270" class="mono">ACA Express (publicNetworkAccess: Enabled)</text>
+  <text x="764" y="288" class="txt">Same container image; Entra v1/v2 JWT verification</text>
+  <text x="764" y="306" class="mono">Direct UAMI, HookRef, Foundry MI, AI Gateway OBO</text>
+
+  <rect x="748" y="342" width="344" height="106" class="box"/>
+  <text x="764" y="364" class="title">B3 — Hosted BYO Container MCP</text>
+  <text x="764" y="382" class="mono">HostedMcpServer (id: mcp-container)</text>
+  <text x="764" y="400" class="txt">Runs mcplabacr5syx/mcp-server:latest on MS compute</text>
+  <text x="764" y="418" class="txt">Publicly pullable image; no VNet preview support yet</text>
+  <text x="764" y="434" class="mono">Inbound Entra edge auth (https://apihub.azure.com)</text>
+
+  <rect x="748" y="464" width="344" height="106" class="box"/>
+  <text x="764" y="486" class="title">B4 — Managed Connector + 1P Public MCP</text>
+  <text x="764" y="504" class="txt">• MSN Weather Configurable Connector (2 curated ops)</text>
+  <text x="764" y="522" class="txt">• Microsoft Learn MCP (anonymous public 1P)</text>
+  <text x="764" y="540" class="mono">https://learn.microsoft.com/api/mcp</text>
+  <text x="764" y="556" class="mono">Credentials &amp; refresh stay outside Sandbox</text>
+
+  <!-- Connections -->
+  <path class="arrow-accent" d="M 278 195 L 346 155"/>
+  <path class="arrow-accent" d="M 278 225 L 346 355"/>
+  <path class="arrow" d="M 278 340 L 746 285"/>
+  <path class="arrow" d="M 278 450 L 346 515"/>
+  <path class="arrow-accent" d="M 278 532 L 346 225"/>
+
+  <path class="arrow-accent" d="M 678 145 L 746 145"/>
+  <path class="arrow-accent" d="M 678 190 L 746 268"/>
+  <path class="arrow" d="M 678 225 L 746 495"/>
+  <path class="arrow-accent" d="M 513 275 L 513 293"/>
+
+  <path class="arrow" d="M 678 345 L 746 292"/>
+  <path class="arrow" d="M 678 395 L 746 510"/>
+  <path class="arrow" d="M 678 510 L 746 405"/>
+  <path class="arrow" d="M 678 535 L 746 530"/>
+</svg>
