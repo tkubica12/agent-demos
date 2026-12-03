@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="cs" data-default-accent="blue">
+<html lang="en" data-default-accent="blue" data-paper="a4">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Azure MCP architektury pro Hermes a Autopilots on Azure</title>
-<meta name="description" content="Praktické funkční srovnání pěti MCP topologií (ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway, Hybrid) a pěti autentizačních toků ověřených naživo v Azure Sweden Central.">
-<meta name="doc-id" content="mcp-architecture-lab-20261203">
+<title>Azure MCP Architectures for Hermes and Autopilots on Azure</title>
+<meta name="description" content="Practical functional comparison of five Azure MCP architectures (ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway, and Hybrid) and five verified identity flows.">
+<meta name="doc-id" content="mcp-architecture-lab-en-20261203">
 
 <!-- 1. Theme bootstrap. Must be the first script in <head>. -->
 <script data-doc-bootstrap>
@@ -188,8 +188,10 @@
 
 <link rel="stylesheet" href="assets/article.css">
 <link rel="stylesheet" href="assets/slides.css">
+<link rel="stylesheet" href="assets/sheet.css">
 <script src="assets/article.js" defer></script>
 <script src="assets/slides.js" defer></script>
+<script src="assets/sheet.js" defer></script>
 </head>
 <body>
 
@@ -197,6 +199,7 @@
   <button type="button" class="ctrl" data-action="expand-all">Expand all</button>
   <button type="button" class="ctrl" data-action="collapse-all">Collapse all</button>
   <button type="button" class="ctrl" data-action="toggle-slides" aria-pressed="false">Slides</button>
+  <button type="button" class="ctrl" data-action="toggle-sheet" aria-pressed="false">Sheet</button>
   <button type="button" class="ctrl" data-action="print" aria-label="Save the current view as PDF or print it">PDF</button>
   <button type="button" class="ctrl" data-action="toggle-print-theme">PDF theme: Light</button>
   <button type="button" class="ctrl" data-action="toggle-theme">Dark</button>
@@ -208,119 +211,66 @@
   <header class="doc-header" id="opening">
     <div class="slide-content slide-content--title">
       <p class="slide-eyebrow">MCP ARCHITECTURE LAB</p>
-      <h2 class="slide-title">Odstraňte lokální proxy.<br><em>Řiďte identitu mimo sandbox.</em></h2>
-      <p class="slide-lead">Funkční srovnání pěti Azure MCP architektur pro Hermes na ACA Sandboxes.</p>
+      <h2 class="slide-title">Drop the local proxy.<br><em>Keep identity outside the sandbox.</em></h2>
+      <p class="slide-lead">Live comparison of five Azure MCP architectures for Hermes on ACA Sandboxes.</p>
     </div>
     <p class="eyebrow">MCP ARCHITECTURE LAB · SWEDENCENTRAL · 2026-12-03</p>
-    <h1>Azure MCP architektury pro Hermes a Autopilots on Azure</h1>
-    <p class="subtitle">Empirické funkční srovnání pěti topologií (ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway a Hybrid) a pěti autentizačních toků nad sdílenými privátními i veřejnými MCP backendy — bez simulací a bez lokální auth proxy uvnitř agenta.</p>
+    <h1>Azure MCP Architectures for Hermes and Autopilots on Azure</h1>
+    <p class="subtitle">A practical, live-verified comparison of ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway, and Connector Namespace Hosted BYO MCP — focused on simplicity, governance, identity, and VNet reachability.</p>
   </header>
 
   <nav class="toc" aria-label="Contents">
-    <p class="toc-label">Obsah</p>
+    <p class="toc-label">Contents</p>
     <ol>
-      <li><a href="#ch-backends">Experiment a sdílené backendy (B1–B4)</a></li>
-      <li><a href="#ch-scenarios">Funkční srovnání topologií (S1–S5)</a></li>
-      <li><a href="#ch-auth">Matice autentizace a důkazy z whoami()</a></li>
-      <li><a href="#ch-decision">Rozhodovací matice a doporučení</a></li>
+      <li><a href="#ch-setup">Lab setup &amp; shared backends</a></li>
+      <li><a href="#ch-variants">Architecture walkthrough with live Azure UI</a></li>
+      <li><a href="#ch-auth">Five verified authentication flows</a></li>
+      <li><a href="#ch-decision">Comparison matrix &amp; recommendations</a></li>
     </ol>
   </nav>
 
   <main>
 
     <!-- CHAPTER 1 -->
-    <section class="chapter" id="ch-backends">
-      <h2 class="chapter-label">1 · EXPERIMENT A SDÍLENÉ BACKENDY (B1–B4)</h2>
+    <section class="chapter" id="ch-setup">
+      <h2 class="chapter-label">1 · LAB SETUP &amp; SHARED BACKENDS</h2>
 
-      <article class="card card--lead" id="card-overview" data-open>
+      <article class="card card--lead" id="card-setup" data-open>
         <div class="slide-content">
-          <h2 class="slide-title">Čtyři živé backendy.<br><em>Pět architektur. Nula simulací.</em></h2>
-          <p class="slide-lead">Jeden FastMCP obraz ověřuje JWT claims přes <code>whoami()</code> v každém skoku.</p>
+          <h2 class="slide-title">Four real backends.<br><em>Five topologies. Zero mocks.</em></h2>
+          <p class="slide-lead">Every call is verified end to end via live JWT claims in <code>whoami()</code>.</p>
         </div>
         <h3 class="card-head">
           <button type="button" class="card-toggle" aria-expanded="true">
             <span class="card-num" aria-hidden="true"></span>
             <span class="card-titles">
-              <span class="card-title">Cíl experimentu: ověřit funkčnost, identitu a ovladatelnost bez lokální proxy</span>
+              <span class="card-title">One goal: remove the local auth proxy from Hermes without losing control</span>
             </span>
             <span class="card-mark" aria-hidden="true"></span>
           </button>
         </h3>
         <div class="card-body">
-          <p>V projektu <strong>Autopilots on Azure</strong> běží digitální pracovník Hermes v izolovaném ACA Sandboxu a komunikuje s interním VNet MCP serverem i veřejnými nástroji. Tento experiment v subskripci <code>tokubica</code> (region <code>swedencentral</code>, resource group <code>rg-mcp-arch-lab</code>) nasazuje všechny varianty nad stejnými čtyřmi sdílenými backendy a ověřuje, kde lze zcela odstranit lokální loopback auth proxy uvnitř sandboxu.</p>
+          <p>We deployed four shared MCP backends in Azure <code>swedencentral</code> and consumed them through five architectures (S1–S5) from real ACA Sandboxes. Every backend exposes read/write ticket tools plus <code>whoami()</code> to prove exactly which identity arrived at each hop.</p>
           <figure class="figure">
-            <img src="../docs/assets/architecture-overview.svg" alt="Topologie MCP Architecture Lab se sdílenými backendy B1 až B4 a pěti scénáři S1 až S5">
-            <figcaption>Živá topologie nasazená přes Terraform (azapi) a Python skripty v regionu swedencentral.</figcaption>
+            <img src="../docs/assets/architecture-overview.svg" alt="MCP Architecture Lab topology comparing S1 through S5 across shared backends B1 through B4">
+            <figcaption>Live lab topology deployed with Terraform (azapi) in swedencentral.</figcaption>
           </figure>
           <div class="summary-grid">
             <div class="summary-item">
-              <span class="summary-label">B1 Privátní VNet</span>
-              FastMCP na ACA Express s <code>publicNetworkAccess: Disabled</code>, Private Endpointem a Private DNS; z internetu nedostupný.
+              <span class="summary-label">B1 Private VNet</span>
+              FastMCP on ACA Express with public access disabled, Private Endpoint, and Private DNS.
             </div>
             <div class="summary-item">
-              <span class="summary-label">B2 Veřejný ACA</span>
-              Stejný FastMCP obraz na veřejném ACA Express s Entra v1/v2 JWT validací a nástrojem <code>whoami()</code>.
+              <span class="summary-label">B2 Public Express</span>
+              Same FastMCP container exposed over public HTTPS with Entra JWT validation.
             </div>
             <div class="summary-item">
               <span class="summary-label">B3 Hosted BYO</span>
-              Stejný obraz nasazený jako <code>HostedMcpServer</code> (<code>mcp-container</code>) v Connector Namespace bez vlastní infrastruktury.
+              Same container running as <code>HostedMcpServer</code> (<code>mcp-container</code>) in Connector Namespace.
             </div>
             <div class="summary-item">
-              <span class="summary-label">B4 Konektor + 1P</span>
-              MSN Weather Configurable Connector (2 vybrané operace) v Connector Namespace a anonymní Microsoft Learn MCP.
-            </div>
-          </div>
-        </div>
-      </article>
-
-      <article class="card" id="card-b3-hosted-byo">
-        <div class="slide-content">
-          <h2 class="slide-title">Hosted BYO MCP v Connector Namespace funguje — s jasnými limity preview.</h2>
-          <ul class="slide-points">
-            <li class="frag">Kontejner běží na spravované ACA infrastruktuře bez operativy.</li>
-            <li class="frag">Veřejně dostupný obraz, žádný VNet, kvóta 5 namespace na subskripci.</li>
-            <li class="frag">Access Policy akceptuje uživatele (200), ale Managed Identity dostává 403.</li>
-          </ul>
-        </div>
-        <h3 class="card-head">
-          <button type="button" class="card-toggle" aria-expanded="false">
-            <span class="card-num" aria-hidden="true"></span>
-            <span class="card-titles">
-              <span class="card-title">B3 Hosted BYO Container MCP (connectors.azure.com): snadný hosting, tvrdé preview limity</span>
-              <span class="card-sub">Empirická zjištění z nasazení mcplab-b3-hosted-byo-5syx</span>
-            </span>
-            <span class="card-mark" aria-hidden="true"></span>
-          </button>
-        </h3>
-        <div class="card-body">
-          <p>Nasazení vlastního kontejneru přes <code>Microsoft.Web/connectorGateways/mcpServerConfigs@2026-05-01-preview</code> s <code>kind: HostedMcpServer</code> a <code>hostedMcpServerId: mcp-container</code> proběhlo na první pokus a platforma automaticky vystavila zabezpečený HTTPS MCP endpoint na Microsoftem spravovaném ACA klastru (<code>aca-mcp-hub-sec</code>).</p>
-          <p>Živé testování však odhalilo čtyři zásadní provozní omezení, která rozhodují o použití v podnikovém prostředí:</p>
-          <ul class="arrow-list">
-            <li><strong>Kvóta 5 Connector Namespace na subskripci</strong>: pokus o vytvoření šestého namespace skončil chybou <code>ConnectorNamespaceSubscriptionQuotaExceeded</code>. Namespace musí být sdílená platformní vrstva, nikoli per-agent zdroj.</li>
-            <li><strong>Pouze veřejně stažitelný obraz a žádný VNet</strong>: preview <code>mcp-container</code> vyžaduje anonymně stažitelný kontejner (<code>anonymousPullEnabled: true</code> na ACR) a zatím nepodporuje VNet integraci ani privátní backendy.</li>
-            <li><strong>Access Policy odmítá Managed Identity (HTTP 403)</strong>: přestože jsme přidali UAMI sandboxu i AI Gateway do Entra Security Group zapsané v Access Policy, volání přes Managed Identity token pro <code>https://apihub.azure.com</code> vrátilo <code>403</code>, zatímco volání s delegovaným tokenem uživatele (<code>admin@tomasonline.net</code>) vrátilo <code>200</code> a všechny 4 nástroje.</li>
-            <li><strong>Edge token nahrazuje původní token</strong>: Connector Namespace ukončuje příchozí Entra OAuth na okraji a do kontejneru předává interní platformní token (<code>tid: 33e01921-...</code>) a hlavičky <code>x-ms-client-principal-*</code>.</li>
-          </ul>
-          <div class="reveal">
-            <button type="button" class="reveal-toggle" aria-expanded="false">Zobrazit přesný ARM kontrakt pro BYO HostedMcpServer</button>
-            <div class="reveal-body">
-              <pre><code>{
-  "kind": "HostedMcpServer",
-  "properties": {
-    "description": "MCP Architecture Lab B3 Hosted BYO Container MCP",
-    "hostedMcpServer": {
-      "hostedMcpServerId": "mcp-container",
-      "configuration": {
-        "MCP_SERVER_LABEL": "b3-connector-hosted-byo",
-        "MCP_AUTH_MODE": "connector_hosted"
-      },
-      "containerImage": {
-        "image": "mcplabacr5syx.azurecr.io/mcp-server:latest",
-        "endpoint": { "route": "/mcp", "port": 8000 }
-      }
-    }
-  }
-}</code></pre>
+              <span class="summary-label">B4 Managed + 1P</span>
+              MSN Weather Configurable Connector plus anonymous Microsoft Learn MCP.
             </div>
           </div>
         </div>
@@ -328,259 +278,202 @@
     </section>
 
     <!-- CHAPTER 2 -->
-    <section class="chapter" id="ch-scenarios">
-      <h2 class="chapter-label">2 · FUNKČNÍ SROVNÁNÍ TOPOLOGIÍ (S1–S5)</h2>
+    <section class="chapter" id="ch-variants">
+      <h2 class="chapter-label">2 · ARCHITECTURE WALKTHROUGH WITH LIVE AZURE UI</h2>
 
-      <article class="card" id="card-s1">
+      <article class="card" id="card-s1-s2">
         <div class="slide-content">
-          <h2 class="slide-title">S1: ACA Egress Proxy vyřazuje lokální proxy ze hry.</h2>
+          <h2 class="slide-title">ACA Sandboxes eliminate the local proxy cleanly.</h2>
           <ul class="slide-points">
-            <li class="frag"><code>defaultAction: Deny</code> + <code>trafficInspection: Full</code> blokuje neznámé cíle (403).</li>
-            <li class="frag"><code>managedIdentityRef</code> injektuje Bearer token mimo microVM.</li>
-            <li class="frag">Funguje pro privátní VNet B1, veřejný B2, Foundry i AI Gateway.</li>
+            <li class="frag">S1 Egress Proxy injects UAMI tokens outside the microVM.</li>
+            <li class="frag">Default Deny blocks unlisted hosts with HTTP 403.</li>
+            <li class="frag">S2 attached connectors are easy, but fixed to max 10 at creation.</li>
           </ul>
         </div>
         <h3 class="card-head">
           <button type="button" class="card-toggle" aria-expanded="false">
             <span class="card-num" aria-hidden="true"></span>
             <span class="card-titles">
-              <span class="card-title">S1 — Direct + ACA Sandbox Egress Proxy (managedIdentityRef)</span>
-              <span class="card-sub">Nulová lokální proxy v Hermesu, plný síťový audit a nativní tool_search</span>
+              <span class="card-title">S1 &amp; S2 — ACA Sandbox Egress Proxy vs. Attached Connectors</span>
+              <span class="card-sub">Full traffic inspection, default Deny, and zero secrets inside Hermes</span>
             </span>
             <span class="card-mark" aria-hidden="true"></span>
           </button>
         </h3>
         <div class="card-body">
-          <p>Uvnitř sandboxu <code>3f8f0879-...</code> připojeného do VNetu (<code>snet-sandbox</code>) jsme spustili čistý HTTP klient bez jediné hlavičky <code>Authorization</code>. Egress proxy na úrovni hypervizoru pro každou cílovou doménu získala čerstvý token přiřazené UAMI (<code>id-mcplab-readonly-5syx</code> nebo <code>id-mcplab-operator-5syx</code>), vložila jej jako <code>Bearer {value}</code> a zalogovala každé rozhodnutí do Egress Decisions auditu.</p>
-          <p>Důležitý konfigurační detail: parametr <code>managedIdentityRef.resource</code> nesmí obsahovat příponu <code>/.default</code> (používá se čisté URI jako <code>https://azure-api.net/aigateway</code> nebo <code>api://c1e57c9e-...</code>). Nezařazený cíl <code>https://example.com/</code> byl okamžitě zamítnut s HTTP <code>403</code>.</p>
-          <p>V Hermesu stačí zapnout nativní <code>tools.tool_search</code> a uvést standardní HTTPS adresy MCP serverů v <code>config.yaml</code> — žádný loopback <code>127.0.0.1</code> proces, žádné secret soubory uvnitř sandboxu.</p>
-          <div class="reveal">
-            <button type="button" class="reveal-toggle" aria-expanded="false">Zobrazit pravidlo ACA Egress Policy a bezproxy Hermes konfiguraci</button>
-            <div class="reveal-body">
-              <pre><code>defaultAction: Deny
-trafficInspection: Full
-rules:
-  - name: b1-private-vnet-mcp-uami
-    match:
-      host: ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io
-    action:
-      type: Transform
-      headers:
-        - operation: Set
-          name: Authorization
-          valueRef:
-            managedIdentityRef:
-              type: UserAssigned
-              identityResourceId: /subscriptions/.../userAssignedIdentities/id-mcplab-readonly-5syx
-              resource: api://c1e57c9e-d457-4647-a806-9dc3983bc9f9
-              format: "Bearer {value}"</code></pre>
-            </div>
-          </div>
-        </div>
-      </article>
-
-      <article class="card" id="card-s2">
-        <div class="slide-content">
-          <h2 class="slide-title">S2: Připojené konektory jsou pohodlné, ale strnulé.</h2>
-          <ul class="slide-points">
-            <li class="frag"><code>--connection-id</code> automaticky zapíše <code>/root/.copilot/mcp-config.json</code>.</li>
-            <li class="frag">Tvrdý limit 10 konektorů, neměnné po vytvoření sandboxu.</li>
-            <li class="frag">Vyžaduje image <code>copilot</code>, <code>claude</code> nebo vlastní privátní disk.</li>
-          </ul>
-        </div>
-        <h3 class="card-head">
-          <button type="button" class="card-toggle" aria-expanded="false">
-            <span class="card-num" aria-hidden="true"></span>
-            <span class="card-titles">
-              <span class="card-title">S2 — ACA Sandbox Attached Connectors (--connection-id)</span>
-              <span class="card-sub">Nulová konfigurace klienta za cenu limitu 10 vazeb a přestavby sandboxu při změně</span>
-            </span>
-            <span class="card-mark" aria-hidden="true"></span>
-          </button>
-        </h3>
-        <div class="card-body">
-          <p>Příkaz <code>aca sandboxgroup connector add</code> automaticky vyřešil MCP konfiguraci <code>mcplab-msnweather-mcp-5syx</code>, založil odpovídající access policy pro UAMI sandboxu a při vytvoření sandboxu <code>8f128155-...</code> s <code>--connection-id</code> sám vygeneroval klientskou konfiguraci v <code>/root/.copilot/mcp-config.json</code> včetně interního <code>adc</code> endpointu (<code>http://100.64.100.1/mcp</code>).</p>
-          <p>Pro dynamický životní cyklus agentů má ale model dvě praktické brzdy: maximálně <strong>10 konektorů na sandbox</strong> pevně zafixovaných v okamžiku vytvoření (přidání 11. nebo úprava vyžaduje přestavbu sandboxu) a omezení MCP server config vazeb na vybrané diskové obrazy (<code>copilot</code>, <code>claude</code>, privátní disk nebo snapshot).</p>
-        </div>
-      </article>
-
-      <article class="card" id="card-s3">
-        <div class="slide-content">
-          <h2 class="slide-title">S3: Foundry Toolbox září v BM25 vyhledávání, ale padá fail-closed.</h2>
-          <ul class="slide-points">
-            <li class="frag"><code>toolbox_search</code> redukuje seznam nástrojů na <code>tool_search</code> + <code>call_tool</code>.</li>
-            <li class="frag">Jeden nedostupný upstream shodil celý <code>tools/list</code> s chybou <code>-32007</code>.</li>
-            <li class="frag">Pozor na dvojí zabalení s Hermes <code>tool_search</code> a VNet omezení Work IQ.</li>
-          </ul>
-        </div>
-        <h3 class="card-head">
-          <button type="button" class="card-toggle" aria-expanded="false">
-            <span class="card-num" aria-hidden="true"></span>
-            <span class="card-titles">
-              <span class="card-title">S3 — Microsoft Foundry Toolbox (standard + toolbox_search)</span>
-              <span class="card-sub">Verzovaný MCP agregátor s projektovou identitou, ale křehkou dostupností</span>
-            </span>
-            <span class="card-mark" aria-hidden="true"></span>
-          </button>
-        </h3>
-        <div class="card-body">
-          <p>V projektu <code>mcplab-project</code> jsme vytvořili čtyři verzované toolboxy a volali je přímo z ACA Sandboxu přes <code>managedIdentityRef</code> (<code>resource: https://ai.azure.com</code>, nulová lokální proxy):</p>
-          <ul class="arrow-list">
-            <li><strong>Standardní <code>mcplab-standard</code></strong>: spojil B2 a Microsoft Learn do 7 nástrojů. Volání <code>b2_public___whoami</code> potvrdilo projektovou System-Assigned Managed Identity (<code>oid: 692a0619-...</code>).</li>
-            <li><strong>Progresivní <code>mcplab-search</code></strong>: s direktivou <code>{"type": "toolbox_search"}</code> vrátil v <code>tools/list</code> pouze meta-nástroje <code>tool_search</code> a <code>call_tool</code>; následné vyhledání a zavolání <code>whoami</code> proběhlo korektně. U Hermesu je nutné nezapínat současně Hermes <code>tools.tool_search</code> i Foundry <code>toolbox_search</code> (zbytečné dvojí zabalení).</li>
-            <li><strong>Výpadek jednoho upstreamu (<code>mcplab-broken</code>)</strong>: přidání jednoho nedostupného MCP serveru způsobilo, že celý <code>tools/list</code> skončil JSON-RPC chybou <code>-32007</code> a nevrátil ani jeden zdravý nástroj (0 ze 7).</li>
-            <li><strong>VNet a Work IQ kompromis</strong>: soukromý VNet pro Foundry Toolbox vyžaduje project-level capability host a Standard Agent BYO VNet; v takto síťově izolovaných projektech navíc není podporován vestavěný Work IQ.</li>
-          </ul>
+          <p><strong>S1 (Egress Proxy)</strong> lets Hermes call private VNet B1, public B2, Foundry Toolbox, and AI Gateway directly over plain HTTPS without a loopback proxy. The sandbox egress engine acquires User-Assigned Managed Identity tokens via <code>managedIdentityRef</code> (using clean resource URIs without <code>/.default</code>) and blocks unlisted destinations like <code>example.com</code> with HTTP <code>403</code>.</p>
+          <figure class="figure">
+            <img src="../docs/assets/sandboxes-overview.png" alt="ACA Sandboxes group mcplab-sbg-5syx showing 3 sandboxes and 2 connectors">
+            <figcaption>ACA Sandboxes portal: sandbox group <code>mcplab-sbg-5syx</code> running S1, S1-Hook, and S2 sandboxes.</figcaption>
+          </figure>
+          <figure class="figure">
+            <img src="../docs/assets/sandboxes-egress-policy.png" alt="ACA Sandbox Egress Policy panel showing Full traffic inspection, Deny default action, Allow and Transform rules">
+            <figcaption>Live S1 Egress Policy: <code>Traffic Inspection: Full</code>, <code>Default Action: Deny</code>, and per-host <code>Transform</code> rules.</figcaption>
+          </figure>
+          <p><strong>S2 (Attached Connectors via <code>--connection-id</code>)</strong> automatically writes <code>/root/.copilot/mcp-config.json</code> inside the sandbox. It is great for quick setup, but limited to <strong>10 connections</strong> locked at create time and restricted to <code>copilot</code>, <code>claude</code>, or private disk images.</p>
         </div>
       </article>
 
       <article class="card" id="card-s4">
         <div class="slide-content">
-          <h2 class="slide-title">S4: Standalone AI Gateway řeší VNet, RBAC, OBO i failOpen.</h2>
+          <h2 class="slide-title">Standalone AI Gateway wins for enterprise governance.</h2>
           <ul class="slide-points">
-            <li class="frag">Privátní <code>snet-aigw</code> dosáhne na izolovaný B1 bez veřejné IP.</li>
-            <li class="frag">Dva profily (<code>readonly</code> vs. <code>operator</code>) oddělené 403 RBAC.</li>
-            <li class="frag"><code>failOpen</code> vrací zdravé nástroje i při pádu volitelného backendu.</li>
+            <li class="frag">Native VNet subnet reaches private B1 with zero public exposure.</li>
+            <li class="frag">Per-profile RBAC enforces 403 isolation and explicit tool blocking.</li>
+            <li class="frag"><code>failOpen</code> keeps healthy tools online during upstream outages.</li>
           </ul>
         </div>
         <h3 class="card-head">
           <button type="button" class="card-toggle" aria-expanded="false">
             <span class="card-num" aria-hidden="true"></span>
             <span class="card-titles">
-              <span class="card-title">S4 — Standalone Azure AI Gateway (Microsoft.ApiManagement/aigateways@2026-11-01)</span>
-              <span class="card-sub">Podniková MCP brána s nativní VNet delegací, rolovou izolací a 10k req/měs zdarma</span>
+              <span class="card-title">S4 — Standalone Azure AI Gateway (Federated MCP + VNet + RBAC)</span>
+              <span class="card-sub">Single governed endpoint combining private VNet B1, public B2, B3, and MS Learn</span>
             </span>
             <span class="card-mark" aria-hidden="true"></span>
           </button>
         </h3>
         <div class="card-body">
-          <p>Standalone Azure AI Gateway (<code>mcplab-aigw-5syx</code>) nasazená s <code>properties.backend.subnet.id = snet-aigw</code> (delegovaný pro <code>Microsoft.App/environments</code>) úspěšně federovala privátní VNet server B1, veřejný B2 a anonymní Microsoft Learn za jediný koncový bod — a zůstává v bezplatné vrstvě (do 10 000 požadavků/měsíc).</p>
-          <p>Živá verifikace ze sandboxu přes <code>managedIdentityRef</code> (<code>resource: https://azure-api.net/aigateway</code>) prokázala čtyři klíčové podnikové vlastnosti:</p>
+          <p>Standalone Azure AI Gateway (<code>Microsoft.ApiManagement/aigateways@2026-11-01</code>) connects directly to our VNet via <code>snet-aigw</code> and stays in the free tier under 10,000 requests/month. We deployed separate role profiles (<code>mcplab-readonly</code> vs. <code>mcplab-operator</code>), a passwordless OBO server (<code>mcplab-obo</code>), and a resilience test (<code>mcplab-failopen</code>).</p>
+          <figure class="figure">
+            <img src="../docs/assets/aigateway-mcp-servers.png" alt="Azure AI Gateway MCP servers list showing all five federated lab servers">
+            <figcaption>Standalone AI Gateway <code>mcplab-aigw-5syx</code> hosting all five federated MCP endpoints.</figcaption>
+          </figure>
+          <figure class="figure">
+            <img src="../docs/assets/aigateway-federated-overview.png" alt="AI Gateway MCP Lab Read-Only Federated overview showing single active endpoint URL">
+            <figcaption>Single federated endpoint exposed by <code>mcplab-readonly</code>.</figcaption>
+          </figure>
+          <figure class="figure">
+            <img src="../docs/assets/aigateway-tool-curation.png" alt="AI Gateway backends table and tool curation showing 10 allowed tools and 3 blocked write tools">
+            <figcaption>Per-backend auth and static tool curation: <code>Allowed tools (10)</code> vs. <code>Blocked tools (3)</code>.</figcaption>
+          </figure>
           <ul class="arrow-list">
-            <li><strong>Tvrdá RBAC izolace mezi profily</strong>: <code>id-mcplab-readonly</code> má roli <code>AI Gateway Tools User</code> jen na <code>mcplab-readonly</code> a při pokusu zavolat <code>mcplab-operator</code> dostává HTTP <code>403</code>; naopak <code>id-mcplab-operator</code> dostává HTTP <code>403</code> na <code>mcplab-readonly</code>.</li>
-            <li><strong>Kurátorství nástrojů na bráně</strong>: <code>mcplab-readonly</code> pomocí <code>allowList</code>/<code>blockList</code> úplně skryje <code>create_ticket</code> a přímý pokus o jeho vyvolání zamítá s HTTP <code>400</code> (<code>-32602 Unknown tool</code>), zatímco <code>mcplab-operator</code> bez problému založil tiket <code>INC-1005</code> přímo na privátním VNet serveru B1.</li>
-            <li><strong>Odolnost <code>failOpen</code> vs. Foundry <code>-32007</code></strong>: server <code>mcplab-failopen</code> se stejným rozbitým upstreamem vrátil HTTP <code>200</code>, označil <code>partial: true</code> v metadatech <code>_meta</code> a normálně doručil všechny 4 zdravé nástroje z B2.</li>
-            <li><strong>Bezheslové Entra OBO</strong>: profil <code>mcplab-obo</code> směroval delegovanou identitu <code>admin@tomasonline.net</code> až na privátní VNet B1 bez jediného uloženého client secretu (Federated Identity Credential přes UAMI brány).</li>
+            <li><strong>Verified 403 RBAC isolation</strong>: <code>id-mcplab-readonly</code> gets HTTP <code>403</code> on <code>mcplab-operator</code>, and vice versa.</li>
+            <li><strong>Verified outage resilience</strong>: <code>mcplab-failopen</code> returns HTTP <code>200</code> (<code>partial: true</code>) and all healthy tools even when one optional backend is unreachable.</li>
+            <li><strong>Agent 365 ready</strong>: <code>Agents &gt; Tools</code> centrally discovers and blocks tools when a static <code>allowList</code> is configured.</li>
           </ul>
         </div>
       </article>
 
-      <article class="card" id="card-s5">
+      <article class="card" id="card-s3-s5">
         <div class="slide-content">
-          <h2 class="slide-title">S5: Hybrid a Agent 365 governance pro ne-Hermes klienty.</h2>
+          <h2 class="slide-title">Foundry Toolbox excels at BM25 search, but fails closed.</h2>
           <ul class="slide-points">
-            <li class="frag">AI Gateway před Foundry Toolboxem přidává jednotný RBAC a A365 řízení.</li>
-            <li class="frag">Pro Hermes preferujte nativní <code>tool_search</code> přímo nad S4 bez Foundry vrstvy.</li>
-            <li class="frag">Agent 365 tool-level blokování vyžaduje statický <code>allowList</code>.</li>
+            <li class="frag"><code>toolbox_search</code> exposes only <code>tool_search</code> and <code>call_tool</code>.</li>
+            <li class="frag">One broken upstream fails the entire <code>tools/list</code> (<code>-32007</code>).</li>
+            <li class="frag">Use S5 Hybrid only when non-Hermes clients need server-side search.</li>
           </ul>
         </div>
         <h3 class="card-head">
           <button type="button" class="card-toggle" aria-expanded="false">
             <span class="card-num" aria-hidden="true"></span>
             <span class="card-titles">
-              <span class="card-title">S5 — Hybrid (AI Gateway → Foundry Toolbox) a Agent 365 governance</span>
-              <span class="card-sub">Kdy má smysl řetězit obě vrstvy a jak do toho vstupuje Agents &gt; Tools</span>
+              <span class="card-title">S3 &amp; S5 — Microsoft Foundry Toolbox &amp; Hybrid Pattern</span>
+              <span class="card-sub">Server-side progressive disclosure vs. Hermes native tool_search</span>
             </span>
             <span class="card-mark" aria-hidden="true"></span>
           </button>
         </h3>
         <div class="card-body">
-          <p>Server <code>mcplab-hybrid-toolbox</code> zařadil Foundry Toolbox <code>mcplab-search</code> jako backend Standalone AI Gateway. Z ACA Sandboxu jsme ověřili, že volání <code>tools/list</code> přes AI Gateway vrací přesně dvojici <code>tool_search</code> a <code>call_tool</code>, zatímco identitu volajícího, rate-limiting i audit řídí AI Gateway.</p>
-          <p>Tato hybridní varianta dává smysl především tehdy, když k nástrojům přistupují tenčí klienti bez vlastního progresivního vyhledávání (např. jednoduché chat aplikace nebo M365 Copilot konektory), zatímco pro Hermes je čistší varianta S4 + nativní Hermes <code>tool_search</code>.</p>
-          <p>Pro správu přes <strong>Microsoft Agent 365 (Agents &gt; Tools)</strong> platí důležitý architektonický předpoklad ověřený v dokumentaci: po jednorázovém tenant souhlasu (role <em>A365 MCP Gateway Policy Operator</em>) dokáže Agent 365 inventarizovat AI Gateway MCP servery a blokovat jednotlivé nástroje, ale <strong>nástrojové řízení funguje pouze tehdy, když má MCP server v AI Gateway nastavený statický <code>allowList</code></strong> (dynamický wildcard nestačí).</p>
+          <p>Foundry Toolbox publishes versioned MCP bundles per project and offers server-side BM25 discovery (<code>toolbox_search</code>). In live tests, <code>mcplab-search</code> reduced the initial tool list to just <code>tool_search</code> and <code>call_tool</code>, and executed B2's <code>whoami()</code> using the Foundry project's Managed Identity.</p>
+          <figure class="figure">
+            <img src="../docs/assets/foundry-toolboxes.png" alt="Microsoft Foundry project mcplab-project showing four versioned toolboxes">
+            <figcaption>Microsoft Foundry portal: <code>mcplab-standard</code>, <code>mcplab-search</code>, <code>mcplab-obo</code>, and <code>mcplab-broken</code>.</figcaption>
+          </figure>
+          <ul class="arrow-list">
+            <li><strong>Single-upstream failure</strong>: <code>mcplab-broken</code> failed the entire <code>tools/list</code> with JSON-RPC <code>-32007</code> (zero tools returned).</li>
+            <li><strong>Avoid double-wrapping</strong>: Hermes already has native <code>tools.tool_search</code>; disable one side when combining them.</li>
+            <li><strong>VNet tradeoff</strong>: Network-isolated Foundry projects require a BYO VNet capability host and do not support built-in Work IQ.</li>
+            <li><strong>S5 Hybrid</strong>: Fronting Foundry Toolbox behind AI Gateway (<code>mcplab-hybrid-toolbox</code>) works cleanly when thin clients need server-side search under AI Gateway RBAC.</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card" id="card-b3">
+        <div class="slide-content">
+          <h2 class="slide-title">Connector Namespace Hosted BYO is effortless—with preview limits.</h2>
+          <ul class="slide-points">
+            <li class="frag">Zero compute to manage; runs custom containers on Microsoft ACA.</li>
+            <li class="frag">5-namespace subscription quota, public image pull, no VNet yet.</li>
+            <li class="frag">User tokens work (200); Managed Identity gets 403 on MCP policies.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">B3 &amp; B4 — Connector Namespace Hosted BYO Container &amp; Managed Connectors</span>
+              <span class="card-sub">Managed hosting at connectors.azure.com and real preview constraints</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Connector Namespace runs both curated connectors (B4 <code>MSN Weather</code>) and custom BYO containers (B3 <code>mcp-container</code>) without provisioning compute or ingress.</p>
+          <figure class="figure">
+            <img src="../docs/assets/connectors-mcp-list.png" alt="Connector Namespaces MCP Connectors list showing Hosted BYO Container mcp-container and MSN Weather">
+            <figcaption>Connector Namespaces portal: BYO container <code>mcplab-b3-hosted-byo-5syx</code> alongside <code>mcplab-msnweather-mcp-5syx</code>.</figcaption>
+          </figure>
+          <p>Four preview constraints stood out in live testing: a <strong>5-namespace per-subscription quota</strong>, <strong>public image pull only</strong> (no VNet support yet), <strong>edge token replacement</strong>, and <strong>HTTP 403 for Managed Identity callers</strong> (even via Entra Security Groups, whereas Entra User tokens succeed with HTTP <code>200</code>).</p>
         </div>
       </article>
     </section>
 
     <!-- CHAPTER 3 -->
     <section class="chapter" id="ch-auth">
-      <h2 class="chapter-label">3 · MATICE AUTENTIZACE A DŮKAZY Z WHOAMI()</h2>
+      <h2 class="chapter-label">3 · FIVE VERIFIED AUTHENTICATION FLOWS</h2>
 
-      <article class="card" id="card-auth-matrix">
+      <article class="card" id="card-auth">
         <div class="slide-content">
-          <h2 class="slide-title">Všech 5 autentizačních toků empiricky prokázáno přes whoami().</h2>
-          <p class="slide-lead">Nula uložených tajemství uvnitř sandboxu. Nula lokální proxy v Hermesu.</p>
+          <h2 class="slide-title">All five identity flows verified live via whoami().</h2>
+          <ul class="slide-points">
+            <li class="frag">Anonymous, Sandbox UAMI, and Connector-managed need zero proxy.</li>
+            <li class="frag">AI Gateway OBO forwards real user identity into private VNet B1.</li>
+            <li class="frag"><code>hookRef</code> webhook moves Agent Identity exchange outside Hermes.</li>
+          </ul>
         </div>
         <h3 class="card-head">
           <button type="button" class="card-toggle" aria-expanded="false">
             <span class="card-num" aria-hidden="true"></span>
             <span class="card-titles">
-              <span class="card-title">Pět toků identity od anonymního MCP po bezheslové OBO a externí egress webhook</span>
-              <span class="card-sub">Každý skok potvrzen dekódovanými Entra JWT claims na cílovém backendu</span>
+              <span class="card-title">Empirical identity proof from Anonymous to OBO and Egress Webhooks</span>
+              <span class="card-sub">Zero secrets inside the microVM across every verified hop</span>
             </span>
             <span class="card-mark" aria-hidden="true"></span>
           </button>
         </h3>
         <div class="card-body">
           <figure class="figure">
-            <img src="../docs/assets/auth-claims-flow.svg" alt="Matice pěti ověřených autentizačních toků a výsledky whoami()">
-            <figcaption>Empirické důkazy ze spuštění <code>uv run python -m scripts.verify</code> dne 2026-12-03.</figcaption>
+            <img src="../docs/assets/auth-claims-flow.svg" alt="Empirical whoami identity matrix across all five authentication flows">
+            <figcaption>Live decoded JWT claims collected by <code>scripts/verify.py</code> on 2026-12-03.</figcaption>
           </figure>
-          <p>Klíčový praktický poznatek z OBO testu: zatímco starší APIM / app-only UAMI volání na Standalone AI Gateway používají publikum <code>https://azure-api.net/aigateway</code>, delegovaný uživatel pro Entra On-Behalf-Of (<code>tokenExchange: entraOnBehalfOf</code>) musí vyžádat v2 scope <strong><code>https://ai.gateway.azure.com/Data.All</code></strong> (aplikace <code>18550318-e177-4205-a743-6816d6fcdc3f</code>). Po přepnutí na tento scope prošlo OBO hladce skrz AI Gateway i privátní VNet až na B1 a vrátilo <code>preferred_username: admin@tomasonline.net</code> s <code>scp: user_impersonation</code>.</p>
-          <div class="reveal">
-            <button type="button" class="reveal-toggle" aria-expanded="false">Zobrazit surové claims z živého výstupu scripts/verify.py</button>
-            <div class="reveal-body">
-              <pre><code>1. Anonymous (MS Learn)     -> HTTP 200, 3 tools; example.com -> HTTP 403 (defaultAction: Deny)
-2. Sandbox UAMI -> B1 VNet  -> token_verified=true, oid=b0db9dd9-ab58-4e8c-ae99-90249cadc139 (id-mcplab-readonly)
-3. Connector NS (B4 + B3)   -> Prague weather OK; B3 user token HTTP 200, MI token HTTP 403
-4. AI Gateway OBO -> B1     -> token_verified=true, identity_kind=delegated_user,
-                               oid=a12de0c7-f871-4bbe-b037-780688a5666d (admin@tomasonline.net),
-                               azp=ccb95b6c-1036-494d-b9d9-9d6e5965c54c (mcplab-5syx-token-exchange),
-                               scp=user_impersonation, ver=2.0
-5. Egress Webhook (hookRef) -> token_verified=true, oid=1432512e-b3b5-46b5-9331-0b62a4f6982c (id-mcplab-webhook),
-                               X-Egress-Hook-Identity=adc.egress.hook/v1:webhook_broker_uami,
-                               X-Hook-Proxy-Caller-Oid=b0db9dd9-ab58-4e8c-ae99-90249cadc139</code></pre>
-            </div>
-          </div>
-        </div>
-      </article>
-
-      <article class="card" id="card-hookref">
-        <div class="slide-content">
-          <h2 class="slide-title">hookRef (adc.egress.hook/v1) přesouvá i Agent Identity mimo sandbox.</h2>
-          <ul class="slide-points">
-            <li class="frag">Egress proxy volá externí HTTPS službu s vlastním <code>authHeaders</code> tokenem.</li>
-            <li class="frag">Webhook vrací <code>Transform</code> s vyměněným tokenem a <code>cacheTtlSeconds: 60</code>.</li>
-            <li class="frag">Pozor: <code>aca</code> CLI preview.4 odmítá <code>hookRef</code>; data-plane <code>2026-09-01-preview</code> funguje.</li>
+          <ul class="arrow-list">
+            <li><strong>Delegated OBO tip</strong>: App-only UAMI calls to AI Gateway use audience <code>https://azure-api.net/aigateway</code>, while delegated user OBO requires scope <code>https://ai.gateway.azure.com/Data.All</code>. With that scope, Private VNet B1 verified <code>admin@tomasonline.net</code> and <code>scp: user_impersonation</code> with zero client secrets.</li>
+            <li><strong>Externalized Agent Identity (<code>hookRef</code>)</strong>: When static <code>managedIdentityRef</code> is not enough (for example, two-step Agent Identity / Agent User FIC exchange), an external <code>adc.egress.hook/v1</code> webhook mints and injects tokens with <code>cacheTtlSeconds: 60</code>. In live testing, B2 verified the external webhook identity (<code>oid=1432512e...</code>) instead of the sandbox UAMI (<code>b0db9dd9...</code>). <em>Note: apply <code>hookRef</code> via REST <code>api-version=2026-09-01-preview</code> because <code>aca 1.0.0-preview.4</code> does not parse it yet.</em></li>
           </ul>
-        </div>
-        <h3 class="card-head">
-          <button type="button" class="card-toggle" aria-expanded="false">
-            <span class="card-num" aria-hidden="true"></span>
-            <span class="card-titles">
-              <span class="card-title">Externí ACA Egress Webhook (hookRef) pro Agent Identity / Agent User</span>
-              <span class="card-sub">Jak eliminovat lokální proxy i tam, kde nestačí jednoduchý managedIdentityRef</span>
-            </span>
-            <span class="card-mark" aria-hidden="true"></span>
-          </button>
-        </h3>
-        <div class="card-body">
-          <p>Statické pravidlo <code>managedIdentityRef</code> umí vydat pouze app-only token přiřazené Managed Identity — nestačí pro dvoukrokovou výměnu Entra Agent Identity (<code>fmi_path</code>) ani Agent User (<code>user_fic</code>). Nasadili jsme proto lehkou službu <code>ca-mcplab-hook-5syx</code> implementující kontrakt <code>adc.egress.hook/v1</code> (s volitelnými proměnnými <code>AGENT_BLUEPRINT_CLIENT_ID</code> a <code>AGENT_IDENTITY_CLIENT_ID</code> pro napojení existující Agent Identity bez zásahu Global Admina).</p>
-          <p>Živý test ze sandboxu <code>0df866b3-...</code> potvrdil celý řetězec: egress proxy se autentizovala k webhooku identitou sandboxu (<code>b0db9dd9-...</code>), webhook vygeneroval token jiné externí identity (<code>1432512e-...</code>), vrátil <code>decision.type: Transform</code> s <code>cacheTtlSeconds: 60</code> a backend B2 přijal ověřený JWT s hlavičkami <code>X-Egress-Hook-Identity</code> a <code>X-Hook-Sandbox-Id</code> — bez jediné řádky autentizačního kódu uvnitř Hermesu.</p>
-          <p><strong>Důležitý praktický nález pro nástroje</strong>: aktuální CLI <code>aca 1.0.0-preview.4</code> používá API verzi <code>2026-02-01-preview</code>, jejíž klient vyžaduje pole <code>action</code> a u <code>hookRef</code> hlásí chybu deserializace. Přímé volání data-plane REST API <code>https://management.swedencentral.azuredevcompute.io/...?api-version=2026-09-01-preview</code> (audience <code>https://management.azuredevcompute.io</code>) však funguje spolehlivě jak pro <code>/egresspolicy</code>, tak pro <code>/executeShellCommand</code>.</p>
         </div>
       </article>
     </section>
 
     <!-- CHAPTER 4 -->
     <section class="chapter" id="ch-decision">
-      <h2 class="chapter-label">4 · ROZHODOVACÍ MATICE A DOPORUČENÍ</h2>
+      <h2 class="chapter-label">4 · COMPARISON MATRIX &amp; RECOMMENDATIONS</h2>
 
-      <article class="card" id="card-comparison-table">
+      <article class="card" id="card-matrix">
         <div class="slide-content">
-          <h2 class="slide-title">Jedna tabulka pro rychlé architektonické rozhodnutí.</h2>
+          <h2 class="slide-title">Side-by-side decision matrix (S1–S5).</h2>
           <ul class="slide-points">
-            <li class="frag">Privátní VNet bez kompromisů: S1 a S4.</li>
-            <li class="frag">RBAC oddělení rolí + <code>failOpen</code> + OBO + A365: pouze S4 (a S5).</li>
-            <li class="frag">Nulová lokální proxy v Hermesu: splňují všechny varianty S1–S5.</li>
+            <li class="frag">Private VNet cleanly: S1 and S4.</li>
+            <li class="frag">Role RBAC + OBO + failOpen + Agent 365: S4 only.</li>
+            <li class="frag">Zero local proxy in Hermes: all five options.</li>
           </ul>
         </div>
         <h3 class="card-head">
           <button type="button" class="card-toggle" aria-expanded="false">
             <span class="card-num" aria-hidden="true"></span>
             <span class="card-titles">
-              <span class="card-title">Kompletní funkční srovnávací tabulka variant S1–S5</span>
-              <span class="card-sub">Výhody, nevýhody, autentizace, VNet, odolnost a spravovatelnost</span>
+              <span class="card-title">Complete functional comparison and clear recommendations</span>
+              <span class="card-sub">Personal Hermes vs. Enterprise Autopilots on Azure</span>
             </span>
             <span class="card-mark" aria-hidden="true"></span>
           </button>
@@ -589,150 +482,90 @@ rules:
           <table>
             <thead>
               <tr>
-                <th>Kritérium</th>
-                <th>S1: Direct + Egress Proxy</th>
-                <th>S2: Attached Connectors</th>
+                <th>Criterion</th>
+                <th>S1: Egress Proxy</th>
+                <th>S2: Attached Conn.</th>
                 <th>S3: Foundry Toolbox</th>
-                <th>S4: Standalone AI Gateway</th>
-                <th>S5: Hybrid (AIGW → Toolbox)</th>
+                <th>S4: AI Gateway</th>
+                <th>S5: Hybrid</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>Lokální proxy v Hermesu</strong></td>
-                <td>Odstraněna (0)</td>
-                <td>Odstraněna (0)</td>
-                <td>Odstraněna (přes S1 egress)</td>
-                <td>Odstraněna (přes S1 egress)</td>
-                <td>Odstraněna (přes S1 egress)</td>
+                <td><strong>Zero local proxy</strong></td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Yes (via S1)</td>
+                <td>Yes (via S1)</td>
+                <td>Yes (via S1)</td>
               </tr>
               <tr>
-                <td><strong>Privátní VNet backend (B1)</strong></td>
-                <td>Ano (nativní <code>snet-sandbox</code>)</td>
-                <td>Ne (Connector NS bez VNetu)</td>
-                <td>Složité (BYO VNet cap. host; ztráta Work IQ)</td>
-                <td>Ano (nativní <code>snet-aigw</code>)</td>
-                <td>Jen pro backendy za AIGW</td>
+                <td><strong>Private VNet (B1)</strong></td>
+                <td>Yes (native)</td>
+                <td>No</td>
+                <td>Complex (no Work IQ)</td>
+                <td>Yes (<code>snet-aigw</code>)</td>
+                <td>Behind AIGW only</td>
               </tr>
               <tr>
-                <td><strong>Federace více MCP za 1 URL</strong></td>
-                <td>Ne (klient drží N URL)</td>
-                <td>Ne (až 10 URL při startu)</td>
-                <td>Ano (verzovaný toolbox)</td>
-                <td>Ano (jmenné prostory + kurátorství)</td>
-                <td>Ano (dvouvrstvá federace)</td>
+                <td><strong>Single federated URL</strong></td>
+                <td>No</td>
+                <td>No (max 10, fixed)</td>
+                <td>Yes</td>
+                <td>Yes (namespaced)</td>
+                <td>Yes (2 hops)</td>
               </tr>
               <tr>
-                <td><strong>RBAC izolace rolí (403)</strong></td>
-                <td>Až na cílových backendech</td>
-                <td>Na úrovni konektoru</td>
-                <td>Hrubá (projektová role Foundry User)</td>
-                <td>Granulární per MCP profil (ověřeno 403)</td>
-                <td>Granulární na vrstvě AIGW</td>
+                <td><strong>Per-role RBAC (403)</strong></td>
+                <td>Backend-only</td>
+                <td>Per connector</td>
+                <td>Coarse (project)</td>
+                <td>Granular per profile</td>
+                <td>Granular on AIGW</td>
               </tr>
               <tr>
-                <td><strong>Výpadek 1 upstreamu</strong></td>
-                <td>Izolovaný per server</td>
-                <td>Izolovaný per server</td>
-                <td>Fail-closed (<code>-32007</code>, 0 nástrojů)</td>
-                <td>Konfigurovatelný <code>failOpen</code> (<code>partial: true</code>)</td>
-                <td>Dědí chování Toolboxu uvnitř</td>
+                <td><strong>1 broken upstream</strong></td>
+                <td>Isolated</td>
+                <td>Isolated</td>
+                <td>Fail-closed (<code>-32007</code>)</td>
+                <td><code>failOpen</code> (<code>partial</code>)</td>
+                <td>Fail-closed inside</td>
               </tr>
               <tr>
-                <td><strong>Delegované OBO</strong></td>
-                <td>Ne (jen přes <code>hookRef</code>)</td>
-                <td>Konektorové OAuth / vlastník</td>
-                <td>UserEntraToken (vyžaduje Foundry aud)</td>
-                <td>Nativní bezheslové Entra OBO (FIC)</td>
-                <td>Komplikované (2 skoky)</td>
+                <td><strong>Delegated OBO</strong></td>
+                <td>Via <code>hookRef</code></td>
+                <td>Owner OAuth</td>
+                <td><code>UserEntraToken</code></td>
+                <td>Native FIC OBO</td>
+                <td>Complex</td>
               </tr>
               <tr>
-                <td><strong>Agent Identity / Agent User</strong></td>
-                <td>Ano přes <code>hookRef</code> webhook</td>
-                <td>Ne (MI odmítáno 403 u MCP)</td>
-                <td>Omezené</td>
-                <td>Ano (kombinace <code>hookRef</code> + AIGW)</td>
-                <td>Ano přes <code>hookRef</code></td>
-              </tr>
-              <tr>
-                <td><strong>Progresivní tool_search</strong></td>
-                <td>Nativní v Hermesu</td>
-                <td>Nativní v klientovi</td>
-                <td>Serverový BM25 (<code>toolbox_search</code>)</td>
-                <td>Nativní v Hermesu (čisté, bez duplicity)</td>
-                <td>Serverový BM25 přes AIGW</td>
+                <td><strong>Agent Identity</strong></td>
+                <td>Yes (<code>hookRef</code>)</td>
+                <td>No (MI 403)</td>
+                <td>Limited</td>
+                <td>Yes (<code>hookRef</code> + AIGW)</td>
+                <td>Yes (<code>hookRef</code>)</td>
               </tr>
               <tr>
                 <td><strong>Agent 365 governance</strong></td>
-                <td>Ne</td>
-                <td>Částečná (Connector NS)</td>
+                <td>No</td>
+                <td>Partial</td>
                 <td>Foundry guardrails</td>
-                <td>Plná (<code>Agents &gt; Tools</code> + statický allowList)</td>
-                <td>Plná na vrstvě AIGW</td>
-              </tr>
-              <tr>
-                <td><strong>Jednoduchost a cena</strong></td>
-                <td>Nejvyšší jednoduchost ($0 navíc)</td>
-                <td>Velmi snadné, ale limit 10 &amp; neměnné</td>
-                <td>Střední (vázáno na Foundry projekt)</td>
-                <td>Vysoká ovladatelnost ($0 do 10k req/měs)</td>
-                <td>Nejvyšší provozní složitost</td>
+                <td>Full (static allowList)</td>
+                <td>Full on AIGW</td>
               </tr>
             </tbody>
           </table>
-        </div>
-      </article>
 
-      <article class="card" id="card-recommendations">
-        <div class="slide-content">
-          <h2 class="slide-title">Dvě jasná doporučení podle typu nasazení.</h2>
-          <ul class="slide-points">
-            <li class="frag">Osobní Hermes: S1 (Egress Proxy) + Connector NS + Hermes <code>tool_search</code>.</li>
-            <li class="frag">Podnikové Autopilots: S4 (Standalone AI Gateway) + Egress Proxy + <code>hookRef</code>.</li>
-            <li class="frag">S3 / S5 jen pro tenké ne-Hermes klienty bez vlastního <code>tool_search</code>.</li>
-          </ul>
-        </div>
-        <h3 class="card-head">
-          <button type="button" class="card-toggle" aria-expanded="false">
-            <span class="card-num" aria-hidden="true"></span>
-            <span class="card-titles">
-              <span class="card-title">Rozhodovací průvodce: Osobní Hermes vs. Enterprise Autopilots on Azure</span>
-              <span class="card-sub">Konkrétní doporučená cílová architektura bez zbytečných vrstev</span>
-            </span>
-            <span class="card-mark" aria-hidden="true"></span>
-          </button>
-        </h3>
-        <div class="card-body">
-          <div class="detail-grid">
-            <div class="detail-tile">
-              <button type="button" class="detail-open">
-                <span class="detail-title">Osobní Hermes (1 uživatel)</span>
-                <span class="detail-summary">Zvolte S1 (ACA Egress Proxy) + S2/Connector Namespace pro SaaS konektory a nechte <code>tool_search</code> v Hermesu.</span>
-                <span class="detail-more" aria-hidden="true">Detaily</span>
-              </button>
-              <div class="detail-body">
-                <p>Pro osobního asistenta s několika nástroji je zbytečné provozovat centrální bránu. ACA Sandbox Egress Proxy s <code>defaultAction: Deny</code> a <code>managedIdentityRef</code> zcela odstraní lokální loopback proxy, ochrání odchozí provoz a bez problémů se spojí s privátním VNet MCP i veřejným MS Learn. Pro osobní SaaS konektory (GitHub, kalendář, pošta) využijte Connector Namespace (s vědomím kvóty 5/subskripci a toho, že Hosted BYO MCP zatím nepodporuje VNet ani MI Access Policy).</p>
-              </div>
+          <div class="summary-grid">
+            <div class="summary-item">
+              <span class="summary-label">Personal Hermes</span>
+              Use <strong>S1 (ACA Egress Proxy)</strong> + Connector Namespace for personal SaaS + native Hermes <code>tool_search</code>. Simplest setup, zero local proxy, $0 gateway overhead.
             </div>
-            <div class="detail-tile">
-              <button type="button" class="detail-open">
-                <span class="detail-title">Enterprise Autopilots on Azure</span>
-                <span class="detail-summary">Zvolte S4 (Standalone AI Gateway s VNet <code>snet-aigw</code>) + ACA Egress Proxy (<code>managedIdentityRef</code> / <code>hookRef</code>).</span>
-                <span class="detail-more" aria-hidden="true">Detaily</span>
-              </button>
-              <div class="detail-body">
-                <p>Pro podnikové digitální pracovníky potřebujete současně privátní VNet dostupnost, přísné oddělení rolí (read-only vs. operator vynucené 403 RBAC), kurátorství konkrétních nástrojů, bezheslové delegované OBO, odolnost <code>failOpen</code> při výpadku jednoho z upstreamů a připravenost na Microsoft Agent 365 (<code>Agents &gt; Tools</code> se statickým <code>allowList</code>). Všechny tyto požadavky splňuje jediný zdroj: <code>Microsoft.ApiManagement/aigateways@2026-11-01</code>. Kde digitální pracovník potřebuje Entra Agent Identity / Agent User výměnu, přesuňte ji z lokální proxy uvnitř sandboxu do externího <code>adc.egress.hook/v1</code> webhooku.</p>
-              </div>
-            </div>
-            <div class="detail-tile">
-              <button type="button" class="detail-open">
-                <span class="detail-title">Kdy použít S3 / S5 (Foundry Toolbox)</span>
-                <span class="detail-summary">Pouze když vaše klienty nemají vlastní progresivní <code>tool_search</code> nebo stavíte přímo na Foundry Hosted Agents.</span>
-                <span class="detail-more" aria-hidden="true">Detaily</span>
-              </button>
-              <div class="detail-body">
-                <p>Foundry Toolbox je skvělý pro jednoduché klienty bez lokálního vyhledávání nástrojů díky serverovému BM25 <code>toolbox_search</code>. Pro Hermes ale přináší riziko dvojího zabalení meta-nástrojů, tvrdé fail-closed chování při jediném nedostupném serveru (<code>-32007</code>) a složitější VNet síťování (které navíc vylučuje vestavěný Work IQ). Pokud jej musíte vystavit pod jednotnou podnikovou politikou, zařaďte jej za Standalone AI Gateway (S5).</p>
-              </div>
+            <div class="summary-item">
+              <span class="summary-label">Enterprise Autopilots</span>
+              Use <strong>S4 (Standalone AI Gateway)</strong> with <code>snet-aigw</code>, role-scoped RBAC, static <code>allowList</code> for Agent 365, and ACA Egress Proxy (<code>managedIdentityRef</code> + <code>hookRef</code> for Agent Identity).
             </div>
           </div>
         </div>
@@ -742,17 +575,126 @@ rules:
   </main>
 
   <section class="takeaway" id="closing">
-    <p>Pro osobního Hermesu stačí ACA Sandbox Egress Proxy (S1) bez lokální proxy; pro podnikové Autopilots on Azure vítězí Standalone Azure AI Gateway (S4) v kombinaci s Egress Proxy a externím <code>hookRef</code> webhookem.</p>
+    <p>Remove the local auth proxy everywhere: use ACA Sandbox Egress Proxy (S1) for Personal Hermes, and Standalone Azure AI Gateway (S4) plus Egress Proxy / <code>hookRef</code> for Enterprise Autopilots on Azure.</p>
     <div class="slide-content slide-content--end">
-      <p class="slide-eyebrow">Závěr</p>
-      <h2 class="slide-title">Osobní Hermes: S1.<br><em>Enterprise Autopilots: S4 + hookRef.</em></h2>
+      <p class="slide-eyebrow">Decision Rule</p>
+      <h2 class="slide-title">Personal Hermes: S1.<br><em>Enterprise Autopilots: S4 + hookRef.</em></h2>
     </div>
   </section>
 
   <footer class="doc-footer">
-    <span>MCP Architecture Lab · Ověřeno naživo v Azure Sweden Central (tokubica / rg-mcp-arch-lab) · 2026-12-03</span>
+    <span>MCP Architecture Lab · Verified live in Azure Sweden Central (tokubica / rg-mcp-arch-lab) · 2026-12-03</span>
   </footer>
 
 </div>
+
+<!-- Companion One-Pager Sheet (A4 fixed single page for executive PDF export) -->
+<section class="sheet" aria-label="Azure MCP Architectures One-Pager">
+  <article class="sheet-page" id="page-onepager">
+    <header class="sheet-head">
+      <p class="sheet-kicker">MCP ARCHITECTURE LAB · HERMES &amp; AUTOPILOTS ON AZURE · 2026-12-03</p>
+      <h2 class="sheet-title">Drop the local proxy. <em>S1 for Personal, S4 for Enterprise.</em></h2>
+      <p class="sheet-lead">Live comparison of five Azure MCP architectures and five verified Entra identity flows in Sweden Central.<sup>1</sup></p>
+    </header>
+
+    <div class="sheet-stats">
+      <div class="sheet-stat"><span class="sheet-stat-value">0</span><span class="sheet-stat-label">Local auth proxies in Hermes</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">5 / 5</span><span class="sheet-stat-label">Auth flows proved via whoami()</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">403</span><span class="sheet-stat-label">Cross-role RBAC isolation</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">$0</span><span class="sheet-stat-label">AI Gateway free tier (&lt;10k/mo)</span></div>
+    </div>
+
+    <h3 class="sheet-section-title">Architecture Comparison (S1–S5)</h3>
+    <table class="sheet-matrix">
+      <thead>
+        <tr>
+          <th scope="col">Criterion</th>
+          <th scope="col">S1 Egress</th>
+          <th scope="col">S2 Attached</th>
+          <th scope="col">S3 Toolbox</th>
+          <th scope="col">S4 AI Gateway</th>
+          <th scope="col">S5 Hybrid</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Zero local proxy</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Egress</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Injected</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+        </tr>
+        <tr>
+          <th scope="row">Private VNet B1</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Native</td>
+          <td><span class="mark" data-mark="none" role="img" aria-label="None"></span> None</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> No Work IQ</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> <code>snet-aigw</code></td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> AIGW only</td>
+        </tr>
+        <tr>
+          <th scope="row">Federation &amp; RBAC</th>
+          <td><span class="mark" data-mark="none" role="img" aria-label="None"></span> N URLs</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Max 10</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Project</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Role 403</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> AIGW 403</td>
+        </tr>
+        <tr>
+          <th scope="row">1 dead upstream</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Isolated</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Isolated</td>
+          <td><span class="mark" data-mark="minus" role="img" aria-label="Weakness"></span> Fail-closed</td>
+          <td><span class="mark" data-mark="plus" role="img" aria-label="Strength"></span> <code>failOpen</code></td>
+          <td><span class="mark" data-mark="minus" role="img" aria-label="Weakness"></span> Fails inside</td>
+        </tr>
+        <tr>
+          <th scope="row">OBO &amp; Agent ID</th>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> <code>hookRef</code></td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> User OAuth</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Foundry aud</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> FIC OBO</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> 2-hop</td>
+        </tr>
+        <tr>
+          <th scope="row">A365 &amp; search</th>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Hermes</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Client</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> BM25</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> A365+Hermes</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> A365+BM25</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="sheet-grid">
+      <section class="sheet-block">
+        <h3>Hosted BYO MCP preview limits</h3>
+        <p>Connector Namespace <code>mcp-container</code> runs custom containers with zero compute to manage, but hits a <strong>5-namespace/sub quota</strong>, public pull only (no VNet), and <strong>403 for Managed Identity</strong> (user tokens succeed).</p>
+      </section>
+      <section class="sheet-block">
+        <h3>Five verified identity flows</h3>
+        <p><code>whoami()</code> proved: (1) Anonymous MS Learn, (2) Sandbox UAMI via <code>managedIdentityRef</code>, (3) Connector MSN Weather, (4) AI Gateway passwordless OBO (<code>admin@tomasonline.net</code> → VNet B1), and (5) external <code>adc.egress.hook/v1</code> webhook.</p>
+      </section>
+    </div>
+
+    <aside class="sheet-actions" aria-label="Decision guide">
+      <h3>Decision guide</h3>
+      <ul>
+        <li><strong>Personal Hermes</strong>: Use <strong>S1 (Egress Proxy, Full/Deny)</strong> + Connector Namespace SaaS + Hermes <code>tool_search</code>.</li>
+        <li><strong>Enterprise Autopilots</strong>: Use <strong>S4 (Standalone AI Gateway + <code>snet-aigw</code>)</strong> + static allowList (A365) + Egress Proxy / <code>hookRef</code>.</li>
+        <li><strong>Foundry Toolbox (S3/S5)</strong>: Only for thin non-Hermes clients needing server-side BM25 search; avoid double-wrapping.</li>
+      </ul>
+    </aside>
+
+    <p class="sheet-close">Keep secrets and token exchange outside the microVM; add AI Gateway when you need VNet federation, role RBAC, OBO, or Agent 365.</p>
+
+    <footer class="sheet-notes">
+      <p><sup>1</sup> Live results 2026-12-03, Sweden Central (<code>rg-mcp-arch-lab</code>). <code>hookRef</code> uses data-plane REST <code>2026-09-01-preview</code>; AI Gateway OBO uses scope <code>https://ai.gateway.azure.com/Data.All</code>.</p>
+    </footer>
+  </article>
+</section>
+
 </body>
 </html>
