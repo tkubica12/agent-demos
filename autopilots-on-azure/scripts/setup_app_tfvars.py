@@ -108,6 +108,7 @@ def build_tfvars(
     role_blueprint: str = "",
     role_blueprint_source: str = "",
     role_blueprint_path: str = "",
+    role_source_root: str = "",
     role_release: str = "",
     role_release_commit: str = "",
     assignment_scope: str = "",
@@ -232,6 +233,7 @@ def build_tfvars(
         "hermes_role_blueprint": role_blueprint or previous.get("hermes_role_blueprint", ""),
         "hermes_role_blueprint_source": role_blueprint_source or previous.get("hermes_role_blueprint_source", ""),
         "hermes_role_blueprint_path": role_blueprint_path or previous.get("hermes_role_blueprint_path", ""),
+        "hermes_role_source_root": role_source_root or previous.get("hermes_role_source_root", ""),
         "hermes_role_release": role_release or previous.get("hermes_role_release", ""),
         "hermes_role_release_commit": role_release_commit or previous.get("hermes_role_release_commit", ""),
         "worker_assignment_scope": assignment_scope or previous.get("worker_assignment_scope", ""),
@@ -246,14 +248,19 @@ def build_tfvars(
         raise ValueError("hermes_role_release_commit must be a full 40-character Git commit SHA.")
     tfvars.update({key: value for key, value in role_values.items() if value})
     if role_values["hermes_role_blueprint_source"] == "local":
-        from scripts.role_bundle import build_role_bundle
+        from scripts.role_bundle import build_role_bundle, resolve_source_root
 
+        resolved_role_root = resolve_source_root(role_values["hermes_role_source_root"])
+        if role_values["hermes_role_source_root"]:
+            tfvars["hermes_role_source_root"] = str(resolved_role_root)
         _, tfvars["hermes_role_bundle_sha256"] = build_role_bundle({
             "blueprint": role_values["hermes_role_blueprint"], "path": role_values["hermes_role_blueprint_path"],
             "release": role_values["hermes_role_release"], "commit": role_values["hermes_role_release_commit"],
+            "source_root": role_values["hermes_role_source_root"],
         }, verify=False)
     else:
         tfvars.pop("hermes_role_bundle_sha256", None)
+        tfvars.pop("hermes_role_source_root", None)
     resolved_agent365_client_id = agent365_client_id or previous.get("agent365_client_id", "")
     resolved_agent365_tenant_id = agent365_tenant_id or previous.get("agent365_tenant_id", "")
     if resolved_agent365_client_id:
@@ -304,7 +311,8 @@ def main() -> None:
     parser.add_argument("--api-server-key", default="", help="Hermes API_SERVER_KEY. Generated when omitted.")
     parser.add_argument("--role-blueprint", default="", help="Hermes Role Blueprint name.")
     parser.add_argument("--role-blueprint-source", default="", help="Git repository URL containing the Role Blueprint.")
-    parser.add_argument("--role-blueprint-path", default="", help="Role Blueprint path relative to the repository root.")
+    parser.add_argument("--role-blueprint-path", default="", help="Role Blueprint path relative to the source root.")
+    parser.add_argument("--role-source-root", default="", help="Optional external local directory containing --role-blueprint-path.")
     parser.add_argument("--role-release", default="", help="Expected distribution.yaml Role Release.")
     parser.add_argument("--role-release-commit", default="", help="Full immutable Git commit SHA for the Role Release.")
     parser.add_argument("--assignment-scope", default="", help="Person, team, or workstream assigned to this Worker.")
@@ -384,6 +392,7 @@ def main() -> None:
         role_blueprint=args.role_blueprint,
         role_blueprint_source=args.role_blueprint_source,
         role_blueprint_path=args.role_blueprint_path,
+        role_source_root=args.role_source_root,
         role_release=args.role_release,
         role_release_commit=args.role_release_commit,
         assignment_scope=args.assignment_scope,

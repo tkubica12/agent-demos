@@ -251,9 +251,10 @@ class HermesBootstrapTests(unittest.TestCase):
     def test_profile_ownership_walks_only_launcher_written_paths_after_migration(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            for name in ("plugins/autopilots", ".telemetry/generation", "workspace", "sessions"):
+            for name in ("plugins/autopilots", ".telemetry/generation", "workspace", "sessions", "skills/private", "skills/candidates", "skills/role", "learning/archive", "local", "plans", "home"):
                 (home / name).mkdir(parents=True)
             (home / "config.yaml").write_text("{}", encoding="utf-8")
+            (home / "SOUL.md").write_text("# role", encoding="utf-8")
             (home / "sessions" / "big.jsonl").write_text("", encoding="utf-8")
             owner = home.stat().st_uid
             chowned = []
@@ -261,6 +262,11 @@ class HermesBootstrapTests(unittest.TestCase):
                 start_hermes.own_profile(home, owner, owner)
             self.assertIn(home / ".telemetry" / "generation", chowned)
             self.assertIn(home / "plugins" / "autopilots", chowned)
+            self.assertIn(home / "skills" / "private", chowned)
+            self.assertIn(home / "skills" / "candidates", chowned)
+            self.assertIn(home / "skills" / "role", chowned)
+            self.assertIn(home / "learning" / "archive", chowned)
+            self.assertIn(home / "SOUL.md", chowned)
             self.assertNotIn(home / "sessions" / "big.jsonl", chowned)
             chowned.clear()
             with patch.object(start_hermes.os, "chown", lambda path, uid, gid: chowned.append(Path(path)), create=True):

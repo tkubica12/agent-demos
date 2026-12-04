@@ -39,7 +39,10 @@ def service_source_directory(root: Path, source_directory: str) -> Path:
     path = PurePosixPath(source_directory.replace("\\", "/"))
     if path.is_absolute() or ".." in path.parts or not path.parts or ":" in source_directory:
         raise ValueError("A service source directory must stay relative to the deployment source root.")
-    return root.joinpath(*path.parts)
+    directory = root.joinpath(*path.parts)
+    if directory.is_symlink() or not directory.is_dir() or not directory.resolve().is_relative_to(root.resolve()):
+        raise ValueError("The service source directory is missing or escapes the deployment source root.")
+    return directory
 
 
 def build_release(
@@ -67,7 +70,10 @@ def build_release(
             files.update(bundled)
     else:
         if source:
-            directory = service_source_directory(root, source["source_directory"])
+            from scripts.role_bundle import resolve_source_root
+
+            source_root = resolve_source_root(source.get("source_root"), default=root)
+            directory = service_source_directory(source_root, source["source_directory"])
             package = source["package"]
         else:
             project, package = SERVICE_PACKAGES[role]

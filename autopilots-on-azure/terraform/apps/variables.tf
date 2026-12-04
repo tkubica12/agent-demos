@@ -38,6 +38,12 @@ variable "hermes_role_blueprint_path" {
   default = ""
 }
 
+variable "hermes_role_source_root" {
+  description = "Optional local host root directory containing a local Role Blueprint outside this repository."
+  type        = string
+  default     = ""
+}
+
 variable "hermes_role_release" {
   type    = string
   default = ""
@@ -252,6 +258,7 @@ variable "public_shipments_mcp_api_audience" {
 variable "role_mcp_servers" {
   description = "Role-owned MCP servers deployed beside this Worker, keyed by the server name Hermes sees."
   type = map(object({
+    source_root              = optional(string, "")
     source_directory         = string
     package                  = string
     data_directories         = optional(list(string), [])

@@ -31,6 +31,7 @@ output "deployment_config" {
     hermes_role_blueprint                    = var.hermes_role_blueprint
     hermes_role_blueprint_source             = var.hermes_role_blueprint_source
     hermes_role_blueprint_path               = var.hermes_role_blueprint_path
+    hermes_role_source_root                  = var.hermes_role_source_root
     hermes_role_release                      = var.hermes_role_release
     hermes_role_release_commit               = var.hermes_role_release_commit
     hermes_role_bundle_sha256                = var.hermes_role_bundle_sha256

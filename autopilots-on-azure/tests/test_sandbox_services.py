@@ -875,6 +875,45 @@ class SandboxServicesTests(unittest.TestCase):
                 deploy_agent_sandbox(config)
         create.assert_not_called()
 
+    def test_deploy_runtime_forwards_local_role_bundle_sha256_with_agentic_auth(self):
+        bundle_sha = "a" * 64
+        settings = {
+            "AZURE_SUBSCRIPTION_ID": "sub",
+            "AZURE_RESOURCE_GROUP": "rg",
+            "AZURE_SANDBOX_GROUP": "group",
+            "AZURE_REGION": "swedencentral",
+            "AGENT_RUNTIME_IMAGE": "registry.azurecr.io/hermes-runtime@sha256:123",
+            "AGENT_RUNTIME_DISK_IMAGE_ID": "disk-1",
+            "AGENT_RUNTIME_DISK_IMAGE_NAME": "hermes-runtime-123",
+            "USE_AGENTIC_AUTH": "true",
+            "HERMES_ROLE_BLUEPRINT": "custom-local-role",
+            "HERMES_ROLE_BLUEPRINT_SOURCE": "local",
+            "HERMES_ROLE_BLUEPRINT_PATH": "blueprints/custom-local-role",
+            "HERMES_ROLE_RELEASE": "5.0.0",
+            "HERMES_ROLE_RELEASE_COMMIT": "b" * 40,
+            "HERMES_ROLE_BUNDLE_SHA256": bundle_sha,
+            "WORKER_ID": "hermes",
+        }
+        base_config = AgentSandboxConfig("sub", "rg", "group", "swedencentral", settings["AGENT_RUNTIME_IMAGE"], environment={})
+        sandbox = Mock()
+        sandbox.sandbox_id = "sb-1"
+        group = MagicMock()
+        group.__enter__.return_value = group
+        group.get_sandbox_client.return_value = sandbox
+        with (
+            patch("scripts.sandbox_services.config_from_environment", return_value=base_config),
+            patch("scripts.sandbox_services.deploy_agent_sandbox", return_value=SimpleNamespace(sandbox_id="sb-1", endpoint_url="https://rt.example", reused_existing_sandbox=False)),
+            patch("scripts.sandbox_services.build_release", return_value=self.release),
+            patch("scripts.sandbox_services.SandboxGroupClient", return_value=group),
+            patch("scripts.sandbox_services.install_release", return_value="/app/releases/test"),
+            patch("scripts.sandbox_services.write_service_settings") as write_settings,
+            patch("scripts.sandbox_services.require_service_health"),
+            patch("scripts.sandbox_services.require_runtime_ready", return_value=0.5),
+        ):
+            deploy_runtime(settings, "https://gw.example", Mock())
+        written = write_settings.call_args.args[1]["environment"]
+        self.assertEqual(written["HERMES_ROLE_BUNDLE_SHA256"], bundle_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

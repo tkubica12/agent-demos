@@ -331,7 +331,24 @@ def hermes_account() -> tuple[int, int]:
 def own_profile(profile_home: Path, uid: int, gid: int) -> None:
     """Give the unprivileged Hermes account the profile; a full walk only runs after a 0.19 root-owned layout."""
     if profile_home.stat().st_uid == uid:
-        targets = [profile_home / name for name in ("config.yaml", ".env", "plugins", "workspace", ".telemetry")]
+        targets = [
+            profile_home / name
+            for name in (
+                "config.yaml",
+                ".env",
+                "plugins",
+                "workspace",
+                ".telemetry",
+                "home",
+                "plans",
+                "local",
+                "learning",
+                "skills",
+                "SOUL.md",
+                "mcp.json",
+                "distribution.yaml",
+            )
+        ]
     else:
         targets = [profile_home]
     for target in targets:

@@ -12,12 +12,22 @@ from azure.core.exceptions import ResourceNotFoundError
 from scripts.tf_helpers import REPO_ROOT
 
 
+def resolve_source_root(value: str | Path | None = None, *, default: Path = REPO_ROOT) -> Path:
+    if value is None or not str(value).strip():
+        return default
+    candidate = Path(str(value).strip()).expanduser()
+    if candidate.is_symlink() or not candidate.is_dir():
+        raise ValueError(f"External source root must be an existing directory: {value}")
+    return candidate.resolve(strict=True)
+
+
 def build_role_bundle(role: dict, *, root: Path = REPO_ROOT, verify: bool = True) -> tuple[dict[str, bytes], str]:
+    role_root = resolve_source_root(role.get("source_root"), default=root)
     path = PurePosixPath(str(role.get("path") or "blueprints/" + role["blueprint"]).replace("\\", "/"))
     if path.is_absolute() or ".." in path.parts or not path.parts or ":" in str(path):
         raise ValueError("A local role path must stay relative to the bundled source root.")
-    directory = root.joinpath(*path.parts)
-    if directory.is_symlink() or not directory.is_dir() or not directory.resolve().is_relative_to(root.resolve()):
+    directory = role_root.joinpath(*path.parts)
+    if directory.is_symlink() or not directory.is_dir() or not directory.resolve().is_relative_to(role_root.resolve()):
         raise ValueError("The local role directory is missing or escapes the bundled source root.")
     if not re.fullmatch(r"[a-fA-F0-9]{40}", str(role["commit"])):
         raise ValueError("A local role requires its full immutable release commit.")

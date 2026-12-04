@@ -311,6 +311,7 @@ RUNTIME_ONLY_SETTINGS = frozenset({
     "PUBLIC_SHIPMENTS_MCP_UPSTREAM_URL",
     "PUBLIC_SHIPMENTS_MCP_SCOPE",
     "ROLE_MCP_UPSTREAMS_JSON",
+    "HERMES_ROLE_SOURCE_ROOT",
     "WORKER_ASSIGNMENT_SCOPE",
 })
 
@@ -361,6 +362,7 @@ def deploy_runtime(settings: dict[str, str], gateway_url: str, credential: Any, 
         "source": settings.get("HERMES_ROLE_BLUEPRINT_SOURCE", ""),
         "blueprint": settings.get("HERMES_ROLE_BLUEPRINT", ""),
         "path": settings.get("HERMES_ROLE_BLUEPRINT_PATH", ""),
+        "source_root": settings.get("HERMES_ROLE_SOURCE_ROOT", ""),
         "release": settings.get("HERMES_ROLE_RELEASE", ""),
         "commit": settings.get("HERMES_ROLE_RELEASE_COMMIT", ""),
         "bundle_sha256": settings.get("HERMES_ROLE_BUNDLE_SHA256", ""),
@@ -376,6 +378,8 @@ def deploy_runtime(settings: dict[str, str], gateway_url: str, credential: Any, 
         sandbox.ensure_running(timeout=600)
         directory = "/app" if source_commit else install_release(sandbox, release)
         environment = dict(config.environment)
+        if settings.get("HERMES_ROLE_BUNDLE_SHA256"):
+            environment["HERMES_ROLE_BUNDLE_SHA256"] = settings["HERMES_ROLE_BUNDLE_SHA256"]
         environment.update({
             "APPLICATION_RELEASE": release_id,
             "OTEL_SERVICE_VERSION": release_id,
