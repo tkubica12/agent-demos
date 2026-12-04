@@ -1,0 +1,40 @@
+# Hermes Agent config.yaml — Zero Local Loopback Proxy Configuration
+#
+# In Autopilots on Azure (or Personal Hermes on ACA Sandbox), all Entra Bearer tokens
+# are injected OUTSIDE the Hermes microVM by the ACA Sandbox Egress Proxy
+# (`managedIdentityRef` for direct/Foundry/AI Gateway, or `hookRef` for external
+# Agent Identity / Agent User FIC exchange).
+#
+# Result: Hermes points straight at standard HTTPS MCP endpoints with ZERO local
+# 127.0.0.1 auth proxy, ZERO secrets inside the sandbox, and native tool_search.
+
+tools:
+  # Hermes native progressive disclosure — keep enabled when calling Direct MCPs
+  # or Standalone AI Gateway (avoid double-wrapping with Foundry toolbox_search!).
+  tool_search:
+    enabled: true
+    max_results: 8
+
+mcp_servers:
+  # Option A (S4 Recommended for Enterprise): Single governed Federated AI Gateway
+  # Combines Private VNet B1 + Public B2 + MS Learn behind RBAC & tool curation.
+  # ACA Sandbox Egress Proxy injects `Authorization: Bearer <UAMI token for https://azure-api.net/aigateway>`.
+  enterprise-gateway:
+    url: "https://mcplab-aig-icrqsnfnzaymq.swedencentral-01.ai.gateway.azure.com/default/toolservers/mcplab-readonly/mcp"
+    transport: "streamable-http"
+
+  # Option B (S1 Direct): Direct private VNet MCP + public anonymous MCP
+  # ACA Sandbox Egress Proxy injects UAMI token for `api://<backend-client-id>` on B1.
+  private-tickets:
+    url: "https://ca-mcplab-b1-priv-5syx.wonderfulbush-cb1a216e.swedencentral.azurecontainerapps.io/mcp"
+    transport: "streamable-http"
+
+  ms-learn:
+    url: "https://learn.microsoft.com/api/mcp"
+    transport: "streamable-http"
+
+  # Option C (S3 Foundry Toolbox — ONLY disable Hermes tool_search OR disable toolbox_search
+  # to avoid double-wrapping meta-tools!).
+  # foundry-toolbox:
+  #   url: "https://mcplab-ai-5syx.services.ai.azure.com/api/projects/mcplab-project/toolboxes/mcplab-standard/mcp?api-version=v1"
+  #   transport: "streamable-http"

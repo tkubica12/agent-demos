@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en" data-default-accent="blue" data-default-theme="light" data-paper="a4">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azure MCP Architectures — Executive One-Pager</title>
+<meta name="description" content="One-page decision matrix comparing five Azure MCP architectures (S1–S5) and five verified Entra identity flows for Hermes and Autopilots on Azure.">
+<meta name="doc-id" content="mcp-architecture-lab-onepager-20261203">
+
+<!-- 1. Theme bootstrap. Must be the first script in <head>. -->
+<script data-doc-bootstrap>
+/* Inline in the head before styles with sync-head.js. No deferred bootstrap. */
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const params = new URLSearchParams(location.search);
+  const id = document.querySelector('meta[name="doc-id"]')?.content ||
+    location.pathname.replace(/\.standalone(?=\.html$)/i, "");
+  const prefix = "html-docs:" + id + ":";
+  const choices = { theme: ["light", "dark"], accent: ["blue", "red", "green", "yellow"],
+    "print-theme": ["light", "dark"] };
+  const read = (name) => {
+    try { return localStorage.getItem(prefix + name); }
+    catch { return null; /* Storage may be unavailable for local files. */ }
+  };
+  const write = (name, value) => {
+    try { localStorage.setItem(prefix + name, value); }
+    catch { /* The current view still works without persistence. */ }
+  };
+  function refresh() {
+    for (const name of Object.keys(choices)) {
+      const current = root.getAttribute("data-" + name);
+      const next = choices[name][(choices[name].indexOf(current) + 1) % choices[name].length];
+      document.querySelectorAll('[data-action="toggle-' + name + '"]').forEach(button => {
+        button.textContent = name === "print-theme" ? "PDF theme: " + (current === "dark" ? "Dark" : "Light") :
+          name === "theme" ? (next === "dark" ? "Dark" : "Light") :
+          "Accent: " + current[0].toUpperCase() + current.slice(1);
+        button.setAttribute("aria-label", name === "print-theme" ? "PDF theme: " + current + ". Switch to " + next :
+          name === "theme" ? "Switch to " + next + " theme" :
+          "Accent: " + current + ". Switch to " + next);
+      });
+    }
+  }
+  for (const [name, values] of Object.entries(choices)) {
+    const fallback = name === "theme" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : values[0];
+    const value = [params.get(name), read(name),
+      root.getAttribute(name === "print-theme" ? "data-print-theme" : "data-default-" + name), fallback]
+      .map(candidate => name === "accent" && candidate === "orange" ? "red" : candidate)
+      .find(candidate => values.includes(candidate));
+    root.setAttribute("data-" + name, value);
+  }
+  root.classList.add("js");
+  if (["slides", "sheet"].includes(params.get("view"))) root.setAttribute("data-view", params.get("view"));
+
+  // Print what is on screen. data-print selects the matching print stylesheet.
+  const printTarget = () => {
+    if (document.querySelector(".deck-stage")) return "slides";
+    const view = root.getAttribute("data-view");
+    if (view === "slides" || (view === "sheet" && document.querySelector(".sheet"))) return view;
+    return document.querySelector(".doc") || !document.querySelector(".sheet") ? "read" : "sheet";
+  };
+  let printing = null;
+  addEventListener("beforeprint", () => {
+    if (root.hasAttribute("data-print")) return; // Set by an automated export.
+    const target = printTarget();
+    printing = document.title;
+    root.setAttribute("data-print", target);
+    // The browser proposes the title as the PDF file name.
+    if (target !== "read" && document.querySelector(".doc")) {
+      document.title += target === "slides" ? " - Slides" : " - Sheet";
+    }
+  });
+  addEventListener("afterprint", () => {
+    if (printing === null) return;
+    root.removeAttribute("data-print");
+    document.title = printing;
+    printing = null;
+  });
+
+  // Keep the display awake while presenting, like presentation software does.
+  let lock = null;
+  let awake = false;
+  async function holdScreen() {
+    if (!awake || lock || document.visibilityState !== "visible" || !navigator.wakeLock) return;
+    try {
+      const sentinel = await navigator.wakeLock.request("screen");
+      if (!awake || lock) { sentinel.release(); return; }
+      lock = sentinel;
+      root.setAttribute("data-awake", "");
+      sentinel.addEventListener("release", () => {
+        if (lock !== sentinel) return;
+        lock = null;
+        root.removeAttribute("data-awake");
+      });
+    } catch { /* Denied by battery saver or an embedding policy; retried on input. */ }
+  }
+  function keepAwake(on) {
+    awake = !!on;
+    if (awake) holdScreen();
+    else if (lock) lock.release();
+  }
+  // The browser drops the lock when the tab is hidden; some require a gesture.
+  document.addEventListener("visibilitychange", holdScreen);
+  document.addEventListener("pointerdown", holdScreen);
+  document.addEventListener("keydown", holdScreen);
+
+  window.HtmlDocs = { read, write, refresh, keepAwake };
+  document.addEventListener("DOMContentLoaded", refresh);
+  document.addEventListener("click", event => {
+    if (event.target.closest('[data-action="print"]')) window.print();
+  });
+  document.addEventListener("click", event => {
+    const button = event.target.closest('[data-action="toggle-theme"], [data-action="toggle-accent"], [data-action="toggle-print-theme"]');
+    if (!button) return;
+    const name = button.getAttribute("data-action").slice(7);
+    const values = choices[name];
+    const next = values[(values.indexOf(root.getAttribute("data-" + name)) + 1) % values.length];
+    root.setAttribute("data-" + name, next);
+    write(name, next);
+    // Replace a URL override too, so reloading preserves a deliberate change.
+    const url = new URL(location.href);
+    if (url.searchParams.has(name)) {
+      url.searchParams.set(name, next);
+      history.replaceState(null, "", url.href);
+    }
+    refresh();
+  });
+})();
+</script>
+
+<!-- 2. Canonical design tokens. Copied verbatim from assets/tokens.css. -->
+<style data-doc-tokens>
+/* Canonical tokens. Inline with sync-head.js; one accent family at a time. */
+:root {
+  color-scheme: light;
+  --bg: #fafafa; --surface: #ffffff; --surface-2: #f2f2f2; --surface-3: #e8e8e8;
+  --border: #dedede; --border-strong: #b8b8b8;
+  --text: #161616; --text-muted: #565656; --text-faint: #686868;
+  --accent-light: #006da0; --accent-dark: #00a4ef;
+  --accent: var(--accent-light);
+  --accent-strong: var(--accent);
+  --accent-quiet: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  --accent-border: color-mix(in srgb, var(--accent) 36%, var(--bg));
+  --warn: var(--accent); --warn-soft: var(--accent-soft); --warn-border: var(--accent-border);
+  --code-bg: var(--surface-2); --code-border: var(--border);
+  --focus: var(--accent);
+  --shadow-1: 0 1px 2px rgba(0,0,0,.04);
+  --shadow-2: 0 2px 4px rgba(0,0,0,.04), 0 12px 28px rgba(0,0,0,.06);
+  --radius: 10px; --radius-sm: 6px; --canvas: 1160px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, "SF Mono", "Liberation Mono", Menlo, monospace;
+}
+/* Screen theme and print theme are independent; print stays light by default. */
+@media screen {
+  [data-theme="dark"], :root:not([data-theme])[data-default-theme="dark"] {
+    color-scheme: dark;
+    --bg: #101010; --surface: #191919; --surface-2: #232323; --surface-3: #2c2c2c;
+    --border: #363636; --border-strong: #595959;
+    --text: #f2f2f2; --text-muted: #b5b5b5; --text-faint: #a0a0a0;
+    --accent: var(--accent-dark);
+    --shadow-1: 0 1px 2px rgba(0,0,0,.3);
+    --shadow-2: 0 2px 4px rgba(0,0,0,.3), 0 12px 28px rgba(0,0,0,.4);
+  }
+}
+@media print {
+  :root[data-print-theme="dark"] {
+    color-scheme: dark;
+    --bg: #101010; --surface: #191919; --surface-2: #232323; --surface-3: #2c2c2c;
+    --border: #363636; --border-strong: #595959;
+    --text: #f2f2f2; --text-muted: #b5b5b5; --text-faint: #a0a0a0;
+    --accent: var(--accent-dark);
+    --shadow-1: 0 1px 2px rgba(0,0,0,.3);
+    --shadow-2: 0 2px 4px rgba(0,0,0,.3), 0 12px 28px rgba(0,0,0,.4);
+  }
+}
+[data-accent="red"], :root:not([data-accent])[data-default-accent="red"],
+[data-accent="orange"], :root:not([data-accent])[data-default-accent="orange"] {
+  --accent-light: #bc3a16; --accent-dark: #f25022;
+}
+[data-accent="green"], :root:not([data-accent])[data-default-accent="green"] {
+  --accent-light: #4c7100; --accent-dark: #7fba00;
+}
+[data-accent="yellow"], :root:not([data-accent])[data-default-accent="yellow"] {
+  --accent-light: #805b00; --accent-dark: #ffb900;
+}
+</style>
+
+<link rel="stylesheet" href="assets/article.css">
+<link rel="stylesheet" href="assets/sheet.css">
+<script src="assets/sheet.js" defer></script>
+</head>
+<body>
+
+<div class="controls" role="group" aria-label="Sheet controls">
+  <button type="button" class="ctrl" data-action="print" aria-label="Save as PDF or print">PDF</button>
+  <button type="button" class="ctrl" data-action="toggle-print-theme">PDF theme: Light</button>
+  <button type="button" class="ctrl" data-action="toggle-theme">Dark</button>
+  <button type="button" class="ctrl" data-action="toggle-accent">Accent: Blue</button>
+</div>
+
+<section class="sheet" aria-label="Azure MCP Architectures One-Pager">
+  <article class="sheet-page" id="page-onepager">
+    <header class="sheet-head">
+      <p class="sheet-kicker">MCP ARCHITECTURE LAB · HERMES &amp; AUTOPILOTS ON AZURE · 2026-12-03</p>
+      <h1 class="sheet-title">Drop the local proxy. <em>S1 for Personal, S4 for Enterprise.</em></h1>
+      <p class="sheet-lead">Live comparison of five Azure MCP architectures and five verified Entra identity flows in Sweden Central.<sup>1</sup></p>
+    </header>
+
+    <div class="sheet-stats">
+      <div class="sheet-stat"><span class="sheet-stat-value">0</span><span class="sheet-stat-label">Local auth proxies in Hermes</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">5 / 5</span><span class="sheet-stat-label">Auth flows proved via whoami()</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">403</span><span class="sheet-stat-label">Cross-role RBAC isolation</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">$0</span><span class="sheet-stat-label">AI Gateway free tier (&lt;10k/mo)</span></div>
+    </div>
+
+    <h3 class="sheet-section-title">Architecture Comparison (S1–S5)</h3>
+    <table class="sheet-matrix">
+      <thead>
+        <tr>
+          <th scope="col">Criterion</th>
+          <th scope="col">S1 Egress</th>
+          <th scope="col">S2 Attached</th>
+          <th scope="col">S3 Toolbox</th>
+          <th scope="col">S4 AI Gateway</th>
+          <th scope="col">S5 Hybrid</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Zero local proxy</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Egress</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Injected</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+        </tr>
+        <tr>
+          <th scope="row">Private VNet B1</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Native</td>
+          <td><span class="mark" data-mark="none" role="img" aria-label="None"></span> None</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> No Work IQ</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> <code>snet-aigw</code></td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> AIGW only</td>
+        </tr>
+        <tr>
+          <th scope="row">Federation &amp; RBAC</th>
+          <td><span class="mark" data-mark="none" role="img" aria-label="None"></span> N URLs</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Max 10</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Project</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Role 403</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> AIGW 403</td>
+        </tr>
+        <tr>
+          <th scope="row">1 dead upstream</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Isolated</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Isolated</td>
+          <td><span class="mark" data-mark="minus" role="img" aria-label="Weakness"></span> Fail-closed</td>
+          <td><span class="mark" data-mark="plus" role="img" aria-label="Strength"></span> <code>failOpen</code></td>
+          <td><span class="mark" data-mark="minus" role="img" aria-label="Weakness"></span> Fails inside</td>
+        </tr>
+        <tr>
+          <th scope="row">OBO &amp; Agent ID</th>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> <code>hookRef</code></td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> User OAuth</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Foundry aud</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> FIC OBO</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> 2-hop</td>
+        </tr>
+        <tr>
+          <th scope="row">A365 &amp; search</th>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Hermes</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Client</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> BM25</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> A365+Hermes</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> A365+BM25</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="sheet-grid">
+      <section class="sheet-block">
+        <h3>Hosted BYO MCP preview limits</h3>
+        <p>Connector Namespace <code>mcp-container</code> runs custom containers with zero compute to manage, but hits a <strong>5-namespace/sub quota</strong>, public pull only (no VNet), and <strong>403 for Managed Identity</strong> (user tokens succeed).</p>
+      </section>
+      <section class="sheet-block">
+        <h3>Five verified identity flows</h3>
+        <p><code>whoami()</code> proved: (1) Anonymous MS Learn, (2) Sandbox UAMI via <code>managedIdentityRef</code>, (3) Connector MSN Weather, (4) AI Gateway passwordless OBO (<code>admin@tomasonline.net</code> → VNet B1), and (5) external <code>adc.egress.hook/v1</code> webhook.</p>
+      </section>
+    </div>
+
+    <aside class="sheet-actions" aria-label="Decision guide">
+      <h3>Decision guide</h3>
+      <ul>
+        <li><strong>Personal Hermes</strong>: Use <strong>S1 (Egress Proxy, Full/Deny)</strong> + Connector Namespace SaaS + Hermes <code>tool_search</code>.</li>
+        <li><strong>Enterprise Autopilots</strong>: Use <strong>S4 (Standalone AI Gateway + <code>snet-aigw</code>)</strong> + static allowList (A365) + Egress Proxy / <code>hookRef</code>.</li>
+        <li><strong>Foundry Toolbox (S3/S5)</strong>: Only for thin non-Hermes clients needing server-side BM25 search; avoid double-wrapping.</li>
+      </ul>
+    </aside>
+
+    <p class="sheet-close">Keep secrets and token exchange outside the microVM; add AI Gateway when you need VNet federation, role RBAC, OBO, or Agent 365.</p>
+
+    <footer class="sheet-notes">
+      <p><sup>1</sup> Live results 2026-12-03, Sweden Central (<code>rg-mcp-arch-lab</code>). <code>hookRef</code> uses data-plane REST <code>2026-09-01-preview</code>; AI Gateway OBO uses scope <code>https://ai.gateway.azure.com/Data.All</code>.</p>
+    </footer>
+  </article>
+</section>
+
+</body>
+</html>

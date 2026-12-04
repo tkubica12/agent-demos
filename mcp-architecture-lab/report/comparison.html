@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="en" data-default-accent="blue" data-paper="a4">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azure MCP Architectures for Hermes and Autopilots on Azure</title>
+<meta name="description" content="Practical functional comparison of five Azure MCP architectures (ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway, and Hybrid) and five verified identity flows.">
+<meta name="doc-id" content="mcp-architecture-lab-en-20261203">
+
+<!-- 1. Theme bootstrap. Must be the first script in <head>. -->
+<script data-doc-bootstrap>
+/* Inline in the head before styles with sync-head.js. No deferred bootstrap. */
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const params = new URLSearchParams(location.search);
+  const id = document.querySelector('meta[name="doc-id"]')?.content ||
+    location.pathname.replace(/\.standalone(?=\.html$)/i, "");
+  const prefix = "html-docs:" + id + ":";
+  const choices = { theme: ["light", "dark"], accent: ["blue", "red", "green", "yellow"],
+    "print-theme": ["light", "dark"] };
+  const read = (name) => {
+    try { return localStorage.getItem(prefix + name); }
+    catch { return null; /* Storage may be unavailable for local files. */ }
+  };
+  const write = (name, value) => {
+    try { localStorage.setItem(prefix + name, value); }
+    catch { /* The current view still works without persistence. */ }
+  };
+  function refresh() {
+    for (const name of Object.keys(choices)) {
+      const current = root.getAttribute("data-" + name);
+      const next = choices[name][(choices[name].indexOf(current) + 1) % choices[name].length];
+      document.querySelectorAll('[data-action="toggle-' + name + '"]').forEach(button => {
+        button.textContent = name === "print-theme" ? "PDF theme: " + (current === "dark" ? "Dark" : "Light") :
+          name === "theme" ? (next === "dark" ? "Dark" : "Light") :
+          "Accent: " + current[0].toUpperCase() + current.slice(1);
+        button.setAttribute("aria-label", name === "print-theme" ? "PDF theme: " + current + ". Switch to " + next :
+          name === "theme" ? "Switch to " + next + " theme" :
+          "Accent: " + current + ". Switch to " + next);
+      });
+    }
+  }
+  for (const [name, values] of Object.entries(choices)) {
+    const fallback = name === "theme" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : values[0];
+    const value = [params.get(name), read(name),
+      root.getAttribute(name === "print-theme" ? "data-print-theme" : "data-default-" + name), fallback]
+      .map(candidate => name === "accent" && candidate === "orange" ? "red" : candidate)
+      .find(candidate => values.includes(candidate));
+    root.setAttribute("data-" + name, value);
+  }
+  root.classList.add("js");
+  if (["slides", "sheet"].includes(params.get("view"))) root.setAttribute("data-view", params.get("view"));
+
+  // Print what is on screen. data-print selects the matching print stylesheet.
+  const printTarget = () => {
+    if (document.querySelector(".deck-stage")) return "slides";
+    const view = root.getAttribute("data-view");
+    if (view === "slides" || (view === "sheet" && document.querySelector(".sheet"))) return view;
+    return document.querySelector(".doc") || !document.querySelector(".sheet") ? "read" : "sheet";
+  };
+  let printing = null;
+  addEventListener("beforeprint", () => {
+    if (root.hasAttribute("data-print")) return; // Set by an automated export.
+    const target = printTarget();
+    printing = document.title;
+    root.setAttribute("data-print", target);
+    // The browser proposes the title as the PDF file name.
+    if (target !== "read" && document.querySelector(".doc")) {
+      document.title += target === "slides" ? " - Slides" : " - Sheet";
+    }
+  });
+  addEventListener("afterprint", () => {
+    if (printing === null) return;
+    root.removeAttribute("data-print");
+    document.title = printing;
+    printing = null;
+  });
+
+  // Keep the display awake while presenting, like presentation software does.
+  let lock = null;
+  let awake = false;
+  async function holdScreen() {
+    if (!awake || lock || document.visibilityState !== "visible" || !navigator.wakeLock) return;
+    try {
+      const sentinel = await navigator.wakeLock.request("screen");
+      if (!awake || lock) { sentinel.release(); return; }
+      lock = sentinel;
+      root.setAttribute("data-awake", "");
+      sentinel.addEventListener("release", () => {
+        if (lock !== sentinel) return;
+        lock = null;
+        root.removeAttribute("data-awake");
+      });
+    } catch { /* Denied by battery saver or an embedding policy; retried on input. */ }
+  }
+  function keepAwake(on) {
+    awake = !!on;
+    if (awake) holdScreen();
+    else if (lock) lock.release();
+  }
+  // The browser drops the lock when the tab is hidden; some require a gesture.
+  document.addEventListener("visibilitychange", holdScreen);
+  document.addEventListener("pointerdown", holdScreen);
+  document.addEventListener("keydown", holdScreen);
+
+  window.HtmlDocs = { read, write, refresh, keepAwake };
+  document.addEventListener("DOMContentLoaded", refresh);
+  document.addEventListener("click", event => {
+    if (event.target.closest('[data-action="print"]')) window.print();
+  });
+  document.addEventListener("click", event => {
+    const button = event.target.closest('[data-action="toggle-theme"], [data-action="toggle-accent"], [data-action="toggle-print-theme"]');
+    if (!button) return;
+    const name = button.getAttribute("data-action").slice(7);
+    const values = choices[name];
+    const next = values[(values.indexOf(root.getAttribute("data-" + name)) + 1) % values.length];
+    root.setAttribute("data-" + name, next);
+    write(name, next);
+    // Replace a URL override too, so reloading preserves a deliberate change.
+    const url = new URL(location.href);
+    if (url.searchParams.has(name)) {
+      url.searchParams.set(name, next);
+      history.replaceState(null, "", url.href);
+    }
+    refresh();
+  });
+})();
+</script>
+
+<!-- 2. Canonical design tokens. Copied verbatim from assets/tokens.css. -->
+<style data-doc-tokens>
+/* Canonical tokens. Inline with sync-head.js; one accent family at a time. */
+:root {
+  color-scheme: light;
+  --bg: #fafafa; --surface: #ffffff; --surface-2: #f2f2f2; --surface-3: #e8e8e8;
+  --border: #dedede; --border-strong: #b8b8b8;
+  --text: #161616; --text-muted: #565656; --text-faint: #686868;
+  --accent-light: #006da0; --accent-dark: #00a4ef;
+  --accent: var(--accent-light);
+  --accent-strong: var(--accent);
+  --accent-quiet: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  --accent-border: color-mix(in srgb, var(--accent) 36%, var(--bg));
+  --warn: var(--accent); --warn-soft: var(--accent-soft); --warn-border: var(--accent-border);
+  --code-bg: var(--surface-2); --code-border: var(--border);
+  --focus: var(--accent);
+  --shadow-1: 0 1px 2px rgba(0,0,0,.04);
+  --shadow-2: 0 2px 4px rgba(0,0,0,.04), 0 12px 28px rgba(0,0,0,.06);
+  --radius: 10px; --radius-sm: 6px; --canvas: 1160px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, "SF Mono", "Liberation Mono", Menlo, monospace;
+}
+/* Screen theme and print theme are independent; print stays light by default. */
+@media screen {
+  [data-theme="dark"], :root:not([data-theme])[data-default-theme="dark"] {
+    color-scheme: dark;
+    --bg: #101010; --surface: #191919; --surface-2: #232323; --surface-3: #2c2c2c;
+    --border: #363636; --border-strong: #595959;
+    --text: #f2f2f2; --text-muted: #b5b5b5; --text-faint: #a0a0a0;
+    --accent: var(--accent-dark);
+    --shadow-1: 0 1px 2px rgba(0,0,0,.3);
+    --shadow-2: 0 2px 4px rgba(0,0,0,.3), 0 12px 28px rgba(0,0,0,.4);
+  }
+}
+@media print {
+  :root[data-print-theme="dark"] {
+    color-scheme: dark;
+    --bg: #101010; --surface: #191919; --surface-2: #232323; --surface-3: #2c2c2c;
+    --border: #363636; --border-strong: #595959;
+    --text: #f2f2f2; --text-muted: #b5b5b5; --text-faint: #a0a0a0;
+    --accent: var(--accent-dark);
+    --shadow-1: 0 1px 2px rgba(0,0,0,.3);
+    --shadow-2: 0 2px 4px rgba(0,0,0,.3), 0 12px 28px rgba(0,0,0,.4);
+  }
+}
+[data-accent="red"], :root:not([data-accent])[data-default-accent="red"],
+[data-accent="orange"], :root:not([data-accent])[data-default-accent="orange"] {
+  --accent-light: #bc3a16; --accent-dark: #f25022;
+}
+[data-accent="green"], :root:not([data-accent])[data-default-accent="green"] {
+  --accent-light: #4c7100; --accent-dark: #7fba00;
+}
+[data-accent="yellow"], :root:not([data-accent])[data-default-accent="yellow"] {
+  --accent-light: #805b00; --accent-dark: #ffb900;
+}
+</style>
+
+<link rel="stylesheet" href="assets/article.css">
+<link rel="stylesheet" href="assets/slides.css">
+<link rel="stylesheet" href="assets/sheet.css">
+<script src="assets/article.js" defer></script>
+<script src="assets/slides.js" defer></script>
+<script src="assets/sheet.js" defer></script>
+</head>
+<body>
+
+<div class="controls" role="group" aria-label="Article controls">
+  <button type="button" class="ctrl" data-action="expand-all">Expand all</button>
+  <button type="button" class="ctrl" data-action="collapse-all">Collapse all</button>
+  <button type="button" class="ctrl" data-action="toggle-slides" aria-pressed="false">Slides</button>
+  <button type="button" class="ctrl" data-action="toggle-sheet" aria-pressed="false">Sheet</button>
+  <button type="button" class="ctrl" data-action="print" aria-label="Save the current view as PDF or print it">PDF</button>
+  <button type="button" class="ctrl" data-action="toggle-print-theme">PDF theme: Light</button>
+  <button type="button" class="ctrl" data-action="toggle-theme">Dark</button>
+  <button type="button" class="ctrl" data-action="toggle-accent">Accent: Blue</button>
+</div>
+
+<div class="doc">
+
+  <header class="doc-header" id="opening">
+    <div class="slide-content slide-content--title">
+      <p class="slide-eyebrow">MCP ARCHITECTURE LAB</p>
+      <h2 class="slide-title">Drop the local proxy.<br><em>Keep identity outside the sandbox.</em></h2>
+      <p class="slide-lead">Live comparison of five Azure MCP architectures for Hermes on ACA Sandboxes.</p>
+    </div>
+    <p class="eyebrow">MCP ARCHITECTURE LAB · SWEDENCENTRAL · 2026-12-03</p>
+    <h1>Azure MCP Architectures for Hermes and Autopilots on Azure</h1>
+    <p class="subtitle">A practical, live-verified comparison of ACA Sandbox Egress Proxy, Attached Connectors, Foundry Toolbox, Standalone Azure AI Gateway, and Connector Namespace Hosted BYO MCP — focused on simplicity, governance, identity, and VNet reachability.</p>
+  </header>
+
+  <nav class="toc" aria-label="Contents">
+    <p class="toc-label">Contents</p>
+    <ol>
+      <li><a href="#ch-setup">Lab setup &amp; shared backends</a></li>
+      <li><a href="#ch-variants">Architecture walkthrough with live Azure UI</a></li>
+      <li><a href="#ch-auth">Five verified authentication flows</a></li>
+      <li><a href="#ch-decision">Comparison matrix &amp; recommendations</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- CHAPTER 1 -->
+    <section class="chapter" id="ch-setup">
+      <h2 class="chapter-label">1 · LAB SETUP &amp; SHARED BACKENDS</h2>
+
+      <article class="card card--lead" id="card-setup" data-open>
+        <div class="slide-content">
+          <h2 class="slide-title">Four real backends.<br><em>Five topologies. Zero mocks.</em></h2>
+          <p class="slide-lead">Every call is verified end to end via live JWT claims in <code>whoami()</code>.</p>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="true">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">One goal: remove the local auth proxy from Hermes without losing control</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>We deployed four shared MCP backends in Azure <code>swedencentral</code> and consumed them through five architectures (S1–S5) from real ACA Sandboxes. Every backend exposes read/write ticket tools plus <code>whoami()</code> to prove exactly which identity arrived at each hop.</p>
+          <figure class="figure">
+            <img src="../docs/assets/architecture-overview.svg" alt="MCP Architecture Lab topology comparing S1 through S5 across shared backends B1 through B4">
+            <figcaption>Live lab topology deployed with Terraform (azapi) in swedencentral.</figcaption>
+          </figure>
+          <div class="summary-grid">
+            <div class="summary-item">
+              <span class="summary-label">B1 Private VNet</span>
+              FastMCP on ACA Express with public access disabled, Private Endpoint, and Private DNS.
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">B2 Public Express</span>
+              Same FastMCP container exposed over public HTTPS with Entra JWT validation.
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">B3 Hosted BYO</span>
+              Same container running as <code>HostedMcpServer</code> (<code>mcp-container</code>) in Connector Namespace.
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">B4 Managed + 1P</span>
+              MSN Weather Configurable Connector plus anonymous Microsoft Learn MCP.
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- CHAPTER 2 -->
+    <section class="chapter" id="ch-variants">
+      <h2 class="chapter-label">2 · ARCHITECTURE WALKTHROUGH WITH LIVE AZURE UI</h2>
+
+      <article class="card" id="card-s1-s2">
+        <div class="slide-content">
+          <h2 class="slide-title">ACA Sandboxes eliminate the local proxy cleanly.</h2>
+          <ul class="slide-points">
+            <li class="frag">S1 Egress Proxy injects UAMI tokens outside the microVM.</li>
+            <li class="frag">Default Deny blocks unlisted hosts with HTTP 403.</li>
+            <li class="frag">S2 attached connectors are easy, but fixed to max 10 at creation.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S1 &amp; S2 — ACA Sandbox Egress Proxy vs. Attached Connectors</span>
+              <span class="card-sub">Full traffic inspection, default Deny, and zero secrets inside Hermes</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p><strong>S1 (Egress Proxy)</strong> lets Hermes call private VNet B1, public B2, Foundry Toolbox, and AI Gateway directly over plain HTTPS without a loopback proxy. The sandbox egress engine acquires User-Assigned Managed Identity tokens via <code>managedIdentityRef</code> (using clean resource URIs without <code>/.default</code>) and blocks unlisted destinations like <code>example.com</code> with HTTP <code>403</code>.</p>
+          <figure class="figure">
+            <img src="../docs/assets/sandboxes-overview.png" alt="ACA Sandboxes group mcplab-sbg-5syx showing 3 sandboxes and 2 connectors">
+            <figcaption>ACA Sandboxes portal: sandbox group <code>mcplab-sbg-5syx</code> running S1, S1-Hook, and S2 sandboxes.</figcaption>
+          </figure>
+          <figure class="figure">
+            <img src="../docs/assets/sandboxes-egress-policy.png" alt="ACA Sandbox Egress Policy panel showing Full traffic inspection, Deny default action, Allow and Transform rules">
+            <figcaption>Live S1 Egress Policy: <code>Traffic Inspection: Full</code>, <code>Default Action: Deny</code>, and per-host <code>Transform</code> rules.</figcaption>
+          </figure>
+          <p><strong>S2 (Attached Connectors via <code>--connection-id</code>)</strong> automatically writes <code>/root/.copilot/mcp-config.json</code> inside the sandbox. It is great for quick setup, but limited to <strong>10 connections</strong> locked at create time and restricted to <code>copilot</code>, <code>claude</code>, or private disk images.</p>
+        </div>
+      </article>
+
+      <article class="card" id="card-s4">
+        <div class="slide-content">
+          <h2 class="slide-title">Standalone AI Gateway wins for enterprise governance.</h2>
+          <ul class="slide-points">
+            <li class="frag">Native VNet subnet reaches private B1 with zero public exposure.</li>
+            <li class="frag">Per-profile RBAC enforces 403 isolation and explicit tool blocking.</li>
+            <li class="frag"><code>failOpen</code> keeps healthy tools online during upstream outages.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S4 — Standalone Azure AI Gateway (Federated MCP + VNet + RBAC)</span>
+              <span class="card-sub">Single governed endpoint combining private VNet B1, public B2, B3, and MS Learn</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Standalone Azure AI Gateway (<code>Microsoft.ApiManagement/aigateways@2026-11-01</code>) connects directly to our VNet via <code>snet-aigw</code> and stays in the free tier under 10,000 requests/month. We deployed separate role profiles (<code>mcplab-readonly</code> vs. <code>mcplab-operator</code>), a passwordless OBO server (<code>mcplab-obo</code>), and a resilience test (<code>mcplab-failopen</code>).</p>
+          <figure class="figure">
+            <img src="../docs/assets/aigateway-mcp-servers.png" alt="Azure AI Gateway MCP servers list showing all five federated lab servers">
+            <figcaption>Standalone AI Gateway <code>mcplab-aigw-5syx</code> hosting all five federated MCP endpoints.</figcaption>
+          </figure>
+          <figure class="figure">
+            <img src="../docs/assets/aigateway-federated-overview.png" alt="AI Gateway MCP Lab Read-Only Federated overview showing single active endpoint URL">
+            <figcaption>Single federated endpoint exposed by <code>mcplab-readonly</code>.</figcaption>
+          </figure>
+          <figure class="figure">
+            <img src="../docs/assets/aigateway-tool-curation.png" alt="AI Gateway backends table and tool curation showing 10 allowed tools and 3 blocked write tools">
+            <figcaption>Per-backend auth and static tool curation: <code>Allowed tools (10)</code> vs. <code>Blocked tools (3)</code>.</figcaption>
+          </figure>
+          <ul class="arrow-list">
+            <li><strong>Verified 403 RBAC isolation</strong>: <code>id-mcplab-readonly</code> gets HTTP <code>403</code> on <code>mcplab-operator</code>, and vice versa.</li>
+            <li><strong>Verified outage resilience</strong>: <code>mcplab-failopen</code> returns HTTP <code>200</code> (<code>partial: true</code>) and all healthy tools even when one optional backend is unreachable.</li>
+            <li><strong>Agent 365 ready</strong>: <code>Agents &gt; Tools</code> centrally discovers and blocks tools when a static <code>allowList</code> is configured.</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card" id="card-s3-s5">
+        <div class="slide-content">
+          <h2 class="slide-title">Foundry Toolbox excels at BM25 search, but fails closed.</h2>
+          <ul class="slide-points">
+            <li class="frag"><code>toolbox_search</code> exposes only <code>tool_search</code> and <code>call_tool</code>.</li>
+            <li class="frag">One broken upstream fails the entire <code>tools/list</code> (<code>-32007</code>).</li>
+            <li class="frag">Use S5 Hybrid only when non-Hermes clients need server-side search.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">S3 &amp; S5 — Microsoft Foundry Toolbox &amp; Hybrid Pattern</span>
+              <span class="card-sub">Server-side progressive disclosure vs. Hermes native tool_search</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Foundry Toolbox publishes versioned MCP bundles per project and offers server-side BM25 discovery (<code>toolbox_search</code>). In live tests, <code>mcplab-search</code> reduced the initial tool list to just <code>tool_search</code> and <code>call_tool</code>, and executed B2's <code>whoami()</code> using the Foundry project's Managed Identity.</p>
+          <figure class="figure">
+            <img src="../docs/assets/foundry-toolboxes.png" alt="Microsoft Foundry project mcplab-project showing four versioned toolboxes">
+            <figcaption>Microsoft Foundry portal: <code>mcplab-standard</code>, <code>mcplab-search</code>, <code>mcplab-obo</code>, and <code>mcplab-broken</code>.</figcaption>
+          </figure>
+          <ul class="arrow-list">
+            <li><strong>Single-upstream failure</strong>: <code>mcplab-broken</code> failed the entire <code>tools/list</code> with JSON-RPC <code>-32007</code> (zero tools returned).</li>
+            <li><strong>Avoid double-wrapping</strong>: Hermes already has native <code>tools.tool_search</code>; disable one side when combining them.</li>
+            <li><strong>VNet tradeoff</strong>: Network-isolated Foundry projects require a BYO VNet capability host and do not support built-in Work IQ.</li>
+            <li><strong>S5 Hybrid</strong>: Fronting Foundry Toolbox behind AI Gateway (<code>mcplab-hybrid-toolbox</code>) works cleanly when thin clients need server-side search under AI Gateway RBAC.</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card" id="card-b3">
+        <div class="slide-content">
+          <h2 class="slide-title">Connector Namespace Hosted BYO is effortless—with preview limits.</h2>
+          <ul class="slide-points">
+            <li class="frag">Zero compute to manage; runs custom containers on Microsoft ACA.</li>
+            <li class="frag">5-namespace subscription quota, public image pull, no VNet yet.</li>
+            <li class="frag">User tokens work (200); Managed Identity gets 403 on MCP policies.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">B3 &amp; B4 — Connector Namespace Hosted BYO Container &amp; Managed Connectors</span>
+              <span class="card-sub">Managed hosting at connectors.azure.com and real preview constraints</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <p>Connector Namespace runs both curated connectors (B4 <code>MSN Weather</code>) and custom BYO containers (B3 <code>mcp-container</code>) without provisioning compute or ingress.</p>
+          <figure class="figure">
+            <img src="../docs/assets/connectors-mcp-list.png" alt="Connector Namespaces MCP Connectors list showing Hosted BYO Container mcp-container and MSN Weather">
+            <figcaption>Connector Namespaces portal: BYO container <code>mcplab-b3-hosted-byo-5syx</code> alongside <code>mcplab-msnweather-mcp-5syx</code>.</figcaption>
+          </figure>
+          <p>Four preview constraints stood out in live testing: a <strong>5-namespace per-subscription quota</strong>, <strong>public image pull only</strong> (no VNet support yet), <strong>edge token replacement</strong>, and <strong>HTTP 403 for Managed Identity callers</strong> (even via Entra Security Groups, whereas Entra User tokens succeed with HTTP <code>200</code>).</p>
+        </div>
+      </article>
+    </section>
+
+    <!-- CHAPTER 3 -->
+    <section class="chapter" id="ch-auth">
+      <h2 class="chapter-label">3 · FIVE VERIFIED AUTHENTICATION FLOWS</h2>
+
+      <article class="card" id="card-auth">
+        <div class="slide-content">
+          <h2 class="slide-title">All five identity flows verified live via whoami().</h2>
+          <ul class="slide-points">
+            <li class="frag">Anonymous, Sandbox UAMI, and Connector-managed need zero proxy.</li>
+            <li class="frag">AI Gateway OBO forwards real user identity into private VNet B1.</li>
+            <li class="frag"><code>hookRef</code> webhook moves Agent Identity exchange outside Hermes.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">Empirical identity proof from Anonymous to OBO and Egress Webhooks</span>
+              <span class="card-sub">Zero secrets inside the microVM across every verified hop</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <figure class="figure">
+            <img src="../docs/assets/auth-claims-flow.svg" alt="Empirical whoami identity matrix across all five authentication flows">
+            <figcaption>Live decoded JWT claims collected by <code>scripts/verify.py</code> on 2026-12-03.</figcaption>
+          </figure>
+          <ul class="arrow-list">
+            <li><strong>Delegated OBO tip</strong>: App-only UAMI calls to AI Gateway use audience <code>https://azure-api.net/aigateway</code>, while delegated user OBO requires scope <code>https://ai.gateway.azure.com/Data.All</code>. With that scope, Private VNet B1 verified <code>admin@tomasonline.net</code> and <code>scp: user_impersonation</code> with zero client secrets.</li>
+            <li><strong>Externalized Agent Identity (<code>hookRef</code>)</strong>: When static <code>managedIdentityRef</code> is not enough (for example, two-step Agent Identity / Agent User FIC exchange), an external <code>adc.egress.hook/v1</code> webhook mints and injects tokens with <code>cacheTtlSeconds: 60</code>. In live testing, B2 verified the external webhook identity (<code>oid=1432512e...</code>) instead of the sandbox UAMI (<code>b0db9dd9...</code>). <em>Note: apply <code>hookRef</code> via REST <code>api-version=2026-09-01-preview</code> because <code>aca 1.0.0-preview.4</code> does not parse it yet.</em></li>
+          </ul>
+        </div>
+      </article>
+    </section>
+
+    <!-- CHAPTER 4 -->
+    <section class="chapter" id="ch-decision">
+      <h2 class="chapter-label">4 · COMPARISON MATRIX &amp; RECOMMENDATIONS</h2>
+
+      <article class="card" id="card-matrix">
+        <div class="slide-content">
+          <h2 class="slide-title">Side-by-side decision matrix (S1–S5).</h2>
+          <ul class="slide-points">
+            <li class="frag">Private VNet cleanly: S1 and S4.</li>
+            <li class="frag">Role RBAC + OBO + failOpen + Agent 365: S4 only.</li>
+            <li class="frag">Zero local proxy in Hermes: all five options.</li>
+          </ul>
+        </div>
+        <h3 class="card-head">
+          <button type="button" class="card-toggle" aria-expanded="false">
+            <span class="card-num" aria-hidden="true"></span>
+            <span class="card-titles">
+              <span class="card-title">Complete functional comparison and clear recommendations</span>
+              <span class="card-sub">Personal Hermes vs. Enterprise Autopilots on Azure</span>
+            </span>
+            <span class="card-mark" aria-hidden="true"></span>
+          </button>
+        </h3>
+        <div class="card-body">
+          <table>
+            <thead>
+              <tr>
+                <th>Criterion</th>
+                <th>S1: Egress Proxy</th>
+                <th>S2: Attached Conn.</th>
+                <th>S3: Foundry Toolbox</th>
+                <th>S4: AI Gateway</th>
+                <th>S5: Hybrid</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Zero local proxy</strong></td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Yes (via S1)</td>
+                <td>Yes (via S1)</td>
+                <td>Yes (via S1)</td>
+              </tr>
+              <tr>
+                <td><strong>Private VNet (B1)</strong></td>
+                <td>Yes (native)</td>
+                <td>No</td>
+                <td>Complex (no Work IQ)</td>
+                <td>Yes (<code>snet-aigw</code>)</td>
+                <td>Behind AIGW only</td>
+              </tr>
+              <tr>
+                <td><strong>Single federated URL</strong></td>
+                <td>No</td>
+                <td>No (max 10, fixed)</td>
+                <td>Yes</td>
+                <td>Yes (namespaced)</td>
+                <td>Yes (2 hops)</td>
+              </tr>
+              <tr>
+                <td><strong>Per-role RBAC (403)</strong></td>
+                <td>Backend-only</td>
+                <td>Per connector</td>
+                <td>Coarse (project)</td>
+                <td>Granular per profile</td>
+                <td>Granular on AIGW</td>
+              </tr>
+              <tr>
+                <td><strong>1 broken upstream</strong></td>
+                <td>Isolated</td>
+                <td>Isolated</td>
+                <td>Fail-closed (<code>-32007</code>)</td>
+                <td><code>failOpen</code> (<code>partial</code>)</td>
+                <td>Fail-closed inside</td>
+              </tr>
+              <tr>
+                <td><strong>Delegated OBO</strong></td>
+                <td>Via <code>hookRef</code></td>
+                <td>Owner OAuth</td>
+                <td><code>UserEntraToken</code></td>
+                <td>Native FIC OBO</td>
+                <td>Complex</td>
+              </tr>
+              <tr>
+                <td><strong>Agent Identity</strong></td>
+                <td>Yes (<code>hookRef</code>)</td>
+                <td>No (MI 403)</td>
+                <td>Limited</td>
+                <td>Yes (<code>hookRef</code> + AIGW)</td>
+                <td>Yes (<code>hookRef</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Agent 365 governance</strong></td>
+                <td>No</td>
+                <td>Partial</td>
+                <td>Foundry guardrails</td>
+                <td>Full (static allowList)</td>
+                <td>Full on AIGW</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="summary-grid">
+            <div class="summary-item">
+              <span class="summary-label">Personal Hermes</span>
+              Use <strong>S1 (ACA Egress Proxy)</strong> + Connector Namespace for personal SaaS + native Hermes <code>tool_search</code>. Simplest setup, zero local proxy, $0 gateway overhead.
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">Enterprise Autopilots</span>
+              Use <strong>S4 (Standalone AI Gateway)</strong> with <code>snet-aigw</code>, role-scoped RBAC, static <code>allowList</code> for Agent 365, and ACA Egress Proxy (<code>managedIdentityRef</code> + <code>hookRef</code> for Agent Identity).
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+  </main>
+
+  <section class="takeaway" id="closing">
+    <p>Remove the local auth proxy everywhere: use ACA Sandbox Egress Proxy (S1) for Personal Hermes, and Standalone Azure AI Gateway (S4) plus Egress Proxy / <code>hookRef</code> for Enterprise Autopilots on Azure.</p>
+    <div class="slide-content slide-content--end">
+      <p class="slide-eyebrow">Decision Rule</p>
+      <h2 class="slide-title">Personal Hermes: S1.<br><em>Enterprise Autopilots: S4 + hookRef.</em></h2>
+    </div>
+  </section>
+
+  <footer class="doc-footer">
+    <span>MCP Architecture Lab · Verified live in Azure Sweden Central (tokubica / rg-mcp-arch-lab) · 2026-12-03</span>
+  </footer>
+
+</div>
+
+<!-- Companion One-Pager Sheet (A4 fixed single page for executive PDF export) -->
+<section class="sheet" aria-label="Azure MCP Architectures One-Pager">
+  <article class="sheet-page" id="page-onepager">
+    <header class="sheet-head">
+      <p class="sheet-kicker">MCP ARCHITECTURE LAB · HERMES &amp; AUTOPILOTS ON AZURE · 2026-12-03</p>
+      <h2 class="sheet-title">Drop the local proxy. <em>S1 for Personal, S4 for Enterprise.</em></h2>
+      <p class="sheet-lead">Live comparison of five Azure MCP architectures and five verified Entra identity flows in Sweden Central.<sup>1</sup></p>
+    </header>
+
+    <div class="sheet-stats">
+      <div class="sheet-stat"><span class="sheet-stat-value">0</span><span class="sheet-stat-label">Local auth proxies in Hermes</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">5 / 5</span><span class="sheet-stat-label">Auth flows proved via whoami()</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">403</span><span class="sheet-stat-label">Cross-role RBAC isolation</span></div>
+      <div class="sheet-stat"><span class="sheet-stat-value">$0</span><span class="sheet-stat-label">AI Gateway free tier (&lt;10k/mo)</span></div>
+    </div>
+
+    <h3 class="sheet-section-title">Architecture Comparison (S1–S5)</h3>
+    <table class="sheet-matrix">
+      <thead>
+        <tr>
+          <th scope="col">Criterion</th>
+          <th scope="col">S1 Egress</th>
+          <th scope="col">S2 Attached</th>
+          <th scope="col">S3 Toolbox</th>
+          <th scope="col">S4 AI Gateway</th>
+          <th scope="col">S5 Hybrid</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Zero local proxy</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Egress</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Injected</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Via S1</td>
+        </tr>
+        <tr>
+          <th scope="row">Private VNet B1</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Native</td>
+          <td><span class="mark" data-mark="none" role="img" aria-label="None"></span> None</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> No Work IQ</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> <code>snet-aigw</code></td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> AIGW only</td>
+        </tr>
+        <tr>
+          <th scope="row">Federation &amp; RBAC</th>
+          <td><span class="mark" data-mark="none" role="img" aria-label="None"></span> N URLs</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Max 10</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Project</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Role 403</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> AIGW 403</td>
+        </tr>
+        <tr>
+          <th scope="row">1 dead upstream</th>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Isolated</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> Isolated</td>
+          <td><span class="mark" data-mark="minus" role="img" aria-label="Weakness"></span> Fail-closed</td>
+          <td><span class="mark" data-mark="plus" role="img" aria-label="Strength"></span> <code>failOpen</code></td>
+          <td><span class="mark" data-mark="minus" role="img" aria-label="Weakness"></span> Fails inside</td>
+        </tr>
+        <tr>
+          <th scope="row">OBO &amp; Agent ID</th>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> <code>hookRef</code></td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> User OAuth</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Foundry aud</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> FIC OBO</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> 2-hop</td>
+        </tr>
+        <tr>
+          <th scope="row">A365 &amp; search</th>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Hermes</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> Client</td>
+          <td><span class="mark" data-mark="part" role="img" aria-label="Partial"></span> BM25</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> A365+Hermes</td>
+          <td><span class="mark" data-mark="full" role="img" aria-label="Full"></span> A365+BM25</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="sheet-grid">
+      <section class="sheet-block">
+        <h3>Hosted BYO MCP preview limits</h3>
+        <p>Connector Namespace <code>mcp-container</code> runs custom containers with zero compute to manage, but hits a <strong>5-namespace/sub quota</strong>, public pull only (no VNet), and <strong>403 for Managed Identity</strong> (user tokens succeed).</p>
+      </section>
+      <section class="sheet-block">
+        <h3>Five verified identity flows</h3>
+        <p><code>whoami()</code> proved: (1) Anonymous MS Learn, (2) Sandbox UAMI via <code>managedIdentityRef</code>, (3) Connector MSN Weather, (4) AI Gateway passwordless OBO (<code>admin@tomasonline.net</code> → VNet B1), and (5) external <code>adc.egress.hook/v1</code> webhook.</p>
+      </section>
+    </div>
+
+    <aside class="sheet-actions" aria-label="Decision guide">
+      <h3>Decision guide</h3>
+      <ul>
+        <li><strong>Personal Hermes</strong>: Use <strong>S1 (Egress Proxy, Full/Deny)</strong> + Connector Namespace SaaS + Hermes <code>tool_search</code>.</li>
+        <li><strong>Enterprise Autopilots</strong>: Use <strong>S4 (Standalone AI Gateway + <code>snet-aigw</code>)</strong> + static allowList (A365) + Egress Proxy / <code>hookRef</code>.</li>
+        <li><strong>Foundry Toolbox (S3/S5)</strong>: Only for thin non-Hermes clients needing server-side BM25 search; avoid double-wrapping.</li>
+      </ul>
+    </aside>
+
+    <p class="sheet-close">Keep secrets and token exchange outside the microVM; add AI Gateway when you need VNet federation, role RBAC, OBO, or Agent 365.</p>
+
+    <footer class="sheet-notes">
+      <p><sup>1</sup> Live results 2026-12-03, Sweden Central (<code>rg-mcp-arch-lab</code>). <code>hookRef</code> uses data-plane REST <code>2026-09-01-preview</code>; AI Gateway OBO uses scope <code>https://ai.gateway.azure.com/Data.All</code>.</p>
+    </footer>
+  </article>
+</section>
+
+</body>
+</html>

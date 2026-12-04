@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" role="img" aria-label="Empirical whoami() identity proof across all five authentication flows">
+  <defs>
+    <style>
+      .bg { fill: #fafafa; }
+      .row { fill: #ffffff; stroke: #dedede; stroke-width: 1.2; rx: 8; }
+      .row-hi { fill: #eef7fc; stroke: #006da0; stroke-width: 1.6; rx: 8; }
+      .hdr { font: 700 13px -apple-system, Segoe UI, sans-serif; fill: #161616; }
+      .col { font: 700 11px -apple-system, Segoe UI, sans-serif; fill: #006da0; letter-spacing: .04em; }
+      .txt { font: 400 12px -apple-system, Segoe UI, sans-serif; fill: #161616; }
+      .mono { font: 500 11px Consolas, monospace; fill: #006da0; }
+      .ok { fill: #4c7100; font: 700 11px -apple-system, Segoe UI, sans-serif; }
+    </style>
+  </defs>
+  <rect class="bg" width="1120" height="430" rx="12"/>
+  <text x="24" y="34" font-family="-apple-system, Segoe UI, sans-serif" font-size="17" font-weight="700" fill="#161616">Empirical Identity Verification Matrix — Live whoami() Claims Proof</text>
+  <text x="24" y="54" font-family="-apple-system, Segoe UI, sans-serif" font-size="12" fill="#565656">Captured directly from live deployed endpoints in swedencentral (2026-12-03, scripts/verify.py)</text>
+
+  <text x="36" y="84" class="col">AUTH FLOW</text>
+  <text x="265" y="84" class="col">TOKEN INJECTION MECHANISM</text>
+  <text x="530" y="84" class="col">EMPIRICAL BACKEND OBSERVATION (whoami)</text>
+  <text x="970" y="84" class="col">LOCAL PROXY?</text>
+
+  <!-- Row 1 -->
+  <rect x="24" y="96" width="1072" height="54" class="row"/>
+  <text x="36" y="119" class="hdr">1. Anonymous / Public 1P</text>
+  <text x="36" y="137" class="txt">MS Learn MCP</text>
+  <text x="265" y="119" class="txt">ACA Egress Allow rule (no token)</text>
+  <text x="265" y="137" class="mono">host: learn.microsoft.com/api/mcp*</text>
+  <text x="530" y="119" class="txt">HTTP 200 — 3 docs tools returned</text>
+  <text x="530" y="137" class="mono">defaultAction: Deny blocks example.com (403)</text>
+  <text x="970" y="128" class="ok">NONE (0)</text>
+
+  <!-- Row 2 -->
+  <rect x="24" y="160" width="1072" height="58" class="row-hi"/>
+  <text x="36" y="183" class="hdr">2. Sandbox UAMI (Egress)</text>
+  <text x="36" y="201" class="txt">Direct B1 VNet, B2, S3, S4</text>
+  <text x="265" y="183" class="txt">ACA Transform managedIdentityRef</text>
+  <text x="265" y="201" class="mono">format: "Bearer {value}" (no /.default)</text>
+  <text x="530" y="183" class="txt">B1 VNet verified v2 JWT (token_verified=true)</text>
+  <text x="530" y="201" class="mono">oid=b0db9dd9... (id-mcplab-readonly-5syx)</text>
+  <text x="970" y="192" class="ok">NONE (0)</text>
+
+  <!-- Row 3 -->
+  <rect x="24" y="228" width="1072" height="54" class="row"/>
+  <text x="36" y="251" class="hdr">3. Connection-Managed</text>
+  <text x="36" y="269" class="txt">Connector NS (B4 + B3)</text>
+  <text x="265" y="251" class="txt">Stored connection / S2 --connection-id</text>
+  <text x="265" y="269" class="mono">apihub.azure.com edge OAuth</text>
+  <text x="530" y="251" class="txt">Prague weather OK; B3 gets platform edge token</text>
+  <text x="530" y="269" class="mono">Caveat: User token OK (200), MI rejected (403)</text>
+  <text x="970" y="260" class="ok">NONE (0)</text>
+
+  <!-- Row 4 -->
+  <rect x="24" y="292" width="1072" height="58" class="row-hi"/>
+  <text x="36" y="315" class="hdr">4. Delegated User OBO</text>
+  <text x="36" y="333" class="txt">AI Gateway mcplab-obo</text>
+  <text x="265" y="315" class="txt">tokenExchange: entraOnBehalfOf (FIC)</text>
+  <text x="265" y="333" class="mono">scope: ai.gateway.azure.com/Data.All</text>
+  <text x="530" y="315" class="txt">B1 VNet &amp; B2 see real user (zero client secrets)</text>
+  <text x="530" y="333" class="mono">upn=admin@tomasonline.net scp=user_impersonation</text>
+  <text x="970" y="324" class="ok">NONE (0)</text>
+
+  <!-- Row 5 -->
+  <rect x="24" y="360" width="1072" height="58" class="row-hi"/>
+  <text x="36" y="383" class="hdr">5. Egress Webhook (FIC)</text>
+  <text x="36" y="401" class="txt">Agent Identity / Broker</text>
+  <text x="265" y="383" class="txt">hookRef -&gt; adc.egress.hook/v1 (REST)</text>
+  <text x="265" y="401" class="mono">cacheTtlSeconds: 60, Transform headers</text>
+  <text x="530" y="383" class="txt">B2 sees external broker OID + hook headers</text>
+  <text x="530" y="401" class="mono">oid=1432512e... (id-mcplab-webhook != sandbox)</text>
+  <text x="970" y="392" class="ok">NONE (0)</text>
+</svg>
